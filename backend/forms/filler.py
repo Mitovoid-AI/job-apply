@@ -23,8 +23,10 @@ def _combobox(page: Page, selector: str, value: str, search: bool) -> bool:
     box = page.locator(selector).first
     box.scroll_into_view_if_needed(timeout=5000)
     words = re.findall(r"[A-Za-z0-9+]+", value.split(",")[0])
-    # Short queries: long ones with apostrophes or other spellings filter everything out.
-    for query in dict.fromkeys([" ".join(words[:2]), " ".join(words[:1])]):
+    last = re.findall(r"[A-Za-z0-9+]+", value.split(",")[-1]) if "," in value else []
+    # Short queries: long ones with apostrophes or other spellings filter everything out. Then the last
+    # comma part: "Gurugram, India" in a country list is found as "India".
+    for query in dict.fromkeys([" ".join(words[:2]), " ".join(words[:1]), " ".join(last[:2])]):
         if not query:
             continue
         box.click(timeout=5000)
@@ -120,6 +122,10 @@ def fill(page: Page, fields: list[dict]) -> dict:
                 if not ok and re.search(r"school|university|college", f.get("label", ""), re.I):
                     # A school missing from the form's own list: these lists offer "Other" for that.
                     ok = _combobox(page, f["selector"], "Other", bool(f.get("search")))
+                if not ok and re.search(r"\bdegree\b", f.get("label", ""), re.I) \
+                        and re.search(r"b\.?\s?tech|bachelor|\bb\.?e\b|b\.?sc", str(v), re.I):
+                    # "B.Tech (Hons) in …" isn't an option; the degree level is.
+                    ok = _combobox(page, f["selector"], "Bachelor's Degree", bool(f.get("search")))
             if ok:
                 filled.append(f["key"])
             else:
