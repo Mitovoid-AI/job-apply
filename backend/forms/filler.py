@@ -113,7 +113,15 @@ def unfilled_required(page: Page, fields: list[dict]) -> list[str]:
     """Labels of required fields that are still empty on the page."""
     missing = []
     for f in fields:
-        if not f.get("required") or not f.get("selector") or f["type"] == "radio":
+        if not f.get("required") or not f.get("selector"):
+            continue
+        if f["type"] == "radio":  # a required Yes/No question: one of its options must be picked
+            try:
+                picked = page.locator(f["selector"]).evaluate_all("els => els.some(e => e.checked)")
+            except Exception:
+                picked = False
+            if not picked:
+                missing.append(f["label"])
             continue
         try:
             got = page.evaluate(_READBACK, f["selector"])

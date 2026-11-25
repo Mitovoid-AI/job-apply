@@ -12,17 +12,39 @@ from .. import llm, settings, store
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
           "september", "october", "november", "december"]
-EEO = re.compile(r"gender|race|ethnic|veteran|disabilit|sexual orientation|pronoun|caste|religion", re.I)
+EEO = re.compile(r"gender|race|ethnic|hispanic|latin[oa]|veteran|disabilit|sexual orientation|pronoun|caste|religion", re.I)
 MARKETING = re.compile(r"future (job )?opportunit|newsletter|marketing|talent (pool|community)|keep me updated|stay in touch", re.I)
 CONSENT = re.compile(r"agree|consent|acknowledge|privacy|terms|certify|accurate", re.I)
-# Facts only the candidate knows: never drafted, always left for them.
+# Facts only the candidate knows and the profile doesn't hold: never drafted, always left for them.
+# (Start date, age, criminal record, referral, past employers, relatives and non-competes are in the
+# profile now, so the LLM answers those from it.)
 ONLY_YOU = re.compile(
-    r"(know|heard) (about|of) .{0,40}before|before (our|this) reach|referr|refer(red)? by|"
-    r"applied (here|to us|before|previously)|previously (worked|employed|applied|interviewed)|"
-    r"relative|family member|friend (who )?works|earliest (start|joining)|joining date|date of joining|"
-    r"available to (start|join)|when can you (start|join)|date of birth|\bdob\b|\bage\b|marital|"
-    r"passport|pan (card|number)|aadhaar|background (check|verification)|criminal|convict|"
-    r"non-?compete|service bond|disciplinary", re.I)
+    r"(know|heard) (about|of) .{0,40}before|before (our|this) reach|"
+    r"date of birth|\bdob\b|marital|passport|pan (card|number)|aadhaar|service bond|disciplinary", re.I)
+
+_INDIA = re.compile(r"\bindia\b|bengaluru|bangalore|hyderabad|pune|mumbai|gurgaon|gurugram|noida|delhi|chennai|"
+                    r"kolkata|ahmedabad|jaipur|kochi|chandigarh", re.I)
+_ABROAD = re.compile(r"united states|america|united kingdom|britain|england|\beurope|\beu\b|canada|australia|"
+                     r"singapore|hong kong|germany|france|netherlands|ireland|spain|poland|japan|korea|israel|"
+                     r"\buae\b|dubai|switzerland|sweden|mexico|brazil|new zealand", re.I)
+_US_UK = re.compile(r"\bU\.?S\.?A?\b|\bUK\b|\bU\.K\.")  # case-sensitive: "require us to sponsor" isn't the US
+
+
+def _where(label: str, job: dict | None) -> str | None:
+    """'india' / 'abroad' for a work-permission question: the country it names, else the job's location."""
+    if _INDIA.search(label):
+        return "india"
+    if _ABROAD.search(label) or _US_UK.search(label):
+        return "abroad"
+    loc = str((job or {}).get("location") or "")
+    if _INDIA.search(loc):
+        return "india"
+    if _ABROAD.search(loc) or _US_UK.search(loc):
+        return "abroad"
+    # Any other named place (San Francisco, CA; Toronto; Lehi, UT…) is outside India. Just "Remote",
+    # "Anywhere" or nothing: let the LLM decide from the job description.
+    rest = re.sub(r"remote|anywhere|worldwide|global|hybrid|on-?site|flexible|[^a-z]+", " ", loc.lower()).strip()
+    return "abroad" if rest else None
 
 
 def _norm(s) -> str:
@@ -87,8 +109,8 @@ def _profile() -> tuple[dict, dict]:
     return prof.get("application_answers") or {}, prof.get("candidate") or {}
 
 
-def rule_value(label: str, ftype: str, options: list[str], a: dict) -> tuple[object, str] | None:
-    """(value, note) from the profile for well-known questions, or None."""
+def rule_value(label: str, ftype: str, options: list[str], a: dict, job: dict | None = None) -> tuple[object, str] | None:
+    """(value, note) from the profile for well-known questions, or None (then the LLM answers)."""
     L = label.lower()
     name = str(a.get("full_name") or "").split()
     exp = float(_num(a.get("total_experience_years")) or 0)
@@ -141,27 +163,62 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict) -> tuple[obj
     for pattern, key in ((r"current (ctc|salary|compensation)|present ctc", "current_ctc_lpa"),
                          (r"expected (ctc|salary|compensation)", "expected_ctc_lpa")):
         if re.search(pattern, L):
+            if _where(label, job) != "india":  # INR lakh figures only fit Indian jobs; else the LLM converts
+                return None
             v = _num(a.get(key))
             return ((v if numeric_only or ftype != "textarea" else f"{v} LPA") if v else None), ""
     if re.search(r"relocat", L) and options:
-        return opt(_yes_no(a.get("willing_to_relocate"))), ""
-    if re.search(r"authori[sz]ed to work|work authori[sz]ation|legally (allowed|eligible)", L):
-        return (opt(_yes_no(a.get("work_authorization_india"))) if options else a.get("work_authorization_india")), ""
-    if re.search(r"sponsor", L):
-        yn = _yes_no(a.get("work_authorization_india"))
-        return (opt("No") if yn == "Yes" else None), ""
+        pick = opt(_yes_no(a.get("willing_to_relocate")))
+        return (pick, "") if pick else None
+    # Work permission: the country the question names, else the job's country. India: authorized, no
+    # sponsorship. Anywhere else: not authorized, needs sponsorship (the candidate's own answer).
+    if re.search(r"sponsor|(require|need)s? (a )?visa|visa (support|sponsorship)|work permit|"
+                 r"right to work support", L):
+        where = _where(label, job)
+        if where is None:
+            return None
+        want = "Yes" if where == "abroad" else "No"
+        if options:
+            pick = opt(want)
+            return (pick, "") if pick else None
+        return ("Yes, I will need visa sponsorship" if want == "Yes" else "No"), ""
+    if re.search(r"authori[sz]ed to work|work authori[sz]ation|legally (allowed|eligible)|right to work|"
+                 r"eligible to work|work rights|permitted to work", L):
+        where = _where(label, job)
+        if where is None:
+            return None
+        if options:
+            pick = opt("Yes" if where == "india" else "No")
+            return (pick, "") if pick else None
+        return (a.get("work_authorization_india") if where == "india" else a.get("work_authorization_abroad")), ""
     if re.search(r"how did you (hear|come to know|find)|source|referr?al source", L) and options:
         pick = None
         for want in (a.get("how_did_you_hear"), "Website", "Company website", "Careers page", "Job board", "Other"):
             pick = pick or best_option(want, options)
         return pick, ""
     if EEO.search(L):
-        if options:
-            for want in (a.get("eeo_default"), "Prefer not to say", "Decline to self-identify", "I don't wish to answer",
-                         "Decline", "Prefer not"):
-                pick = best_option(want, options)
-                if pick:
-                    return pick, ""
+        # The candidate's own answers where they gave one; otherwise the form's decline option.
+        mine = []
+        if re.search(r"pronoun", L):
+            mine = [a.get("pronouns"), "He/Him", "He"]
+        elif re.search(r"hispanic|latin[oa]", L):
+            mine = [a.get("hispanic_latino"), "No", "Not Hispanic or Latino"]
+        elif re.search(r"gender|\bsex\b", L):
+            mine = [a.get("gender"), "Male", "Man"]
+        elif re.search(r"race|ethnic", L):
+            mine = [a.get("race_ethnicity"), "Asian"]
+        elif re.search(r"veteran", L):
+            mine = [a.get("veteran_status"), "I am not a protected veteran", "Not a protected veteran", "No"]
+        elif re.search(r"disabilit", L):
+            mine = [a.get("disability_status"), "No, I do not have a disability", "No, I don't have a disability", "No"]
+        mine = [m for m in mine if m]
+        if mine and not options:
+            return mine[0], ""
+        for want in mine + [a.get("eeo_default"), "Prefer not to say", "Decline to self-identify",
+                            "I don't wish to answer", "Decline", "Prefer not"]:
+            pick = best_option(want, options) if options else None
+            if pick:
+                return pick, ""
         return None, ""
     if re.search(r"school|university|college|institut", L):
         return a.get("university"), ""
@@ -192,19 +249,24 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict) -> tuple[obj
 
 
 _PROMPT = """You fill in a job application for the candidate below. Answer each question using ONLY
-facts from the CV and profile. Never invent experience, numbers, dates, preferences or opinions.
+facts from the CV and profile. Never invent experience, employers, numbers, dates or preferences.
 
 Rules:
-- Free-text questions ("why us", "describe…"): first person, specific, max 100 words, based on the CV
-  and the job description. A one-word question gets one word.
+- Free-text questions ("why us", "describe a project/bug", "how do you use AI", "what would you
+  change with AI"): first person, specific, max 100 words, built from the CV's real projects and
+  experience and the job description. A one-word question gets one word.
 - Questions with options: reply with one option copied exactly from the list.
-- If the answer is a fact or preference not in the CV/profile (e.g. "did you know us before",
-  dates you can join, things you'd have to guess), set "value": null and "needs_user": true.
-- Yes/No about willingness or eligibility: answer only if the profile says it.
+- Work permission, visas, salary and relocation depend on the job's country (shown below) and the
+  profile: in India he is authorized; anywhere else he needs visa sponsorship. Salary for a job
+  outside India: use the profile's figure for that currency (yearly, or divide by 12 for monthly).
+- Mention the CGPA or degree only when the question asks for it.
+- If the answer is a fact about him that the CV/profile doesn't state (e.g. "did you know us before",
+  relatives at the company), set "value": null and "needs_user": true. Never guess those.
+- Yes/No about willingness or eligibility: answer from the profile; if it doesn't cover it, needs_user.
 
 Return ONLY JSON: {{"answers": {{"<key>": {{"value": <string or null>, "needs_user": <bool>, "reason": "<short>"}}}}}}
 
-Job: {title} at {company}
+Job: {title} at {company} (location: {location})
 Job description (excerpt):
 {jd}
 
@@ -239,7 +301,7 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
                 consent.append(label)
             out.append(f)
             continue
-        hit = rule_value(label, ftype, f.get("options") or [], a)
+        hit = rule_value(label, ftype, f.get("options") or [], a, job)
         if hit is not None:
             value, note = hit
             if value not in (None, ""):
@@ -264,6 +326,7 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
             for q in open_q)
         try:
             data = llm.ask_json(_PROMPT.format(title=job.get("title", ""), company=job.get("company", ""),
+                                               location=job.get("location") or "not stated",
                                                jd=(jd_text or "")[:3500], profile=prof_lines, cv=cv[:6000], questions=qs))
             answers = data.get("answers", {})
         except Exception as e:  # LLM down: leave the questions to the user

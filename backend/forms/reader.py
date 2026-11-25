@@ -36,6 +36,37 @@ _COLLECT = r"""
     const w = el.closest('label'); if (w && w.innerText.trim()) return w.innerText;
     return el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
   };
+  // A radio or checkbox group's question. Not question(el): for one radio, label[for] is its OPTION
+  // ("Yes"), so the group's real question ("Do you need sponsorship?") was lost.
+  const groupQuestion = el => {
+    const name = el.name;
+    const ofGroup = n => !!(name && n.querySelector && n.querySelector(`input[name="${CSS.escape(name)}"]`))
+      || (n.tagName === 'LABEL' && n.htmlFor && document.getElementById(n.htmlFor)?.name === name);
+    const rg = el.closest('[role="radiogroup"], [role="group"]');
+    if (rg) {
+      const lb = rg.getAttribute('aria-labelledby');
+      if (lb) { const t = lb.split(/\s+/).map(i => document.getElementById(i)?.innerText || '').join(' '); if (t.trim()) return t; }
+      if ((rg.getAttribute('aria-label') || '').trim()) return rg.getAttribute('aria-label');
+    }
+    const fs = el.closest('fieldset'); if (fs) { const t = fs.querySelector('legend')?.innerText; if (t && t.trim()) return t; }
+    const q = el.closest('.application-question'); if (q) { const t = q.querySelector('.application-label')?.innerText; if (t && t.trim()) return t; }
+    // Otherwise the closest text before the group, inside the smallest wrapper that has any (Ashby,
+    // Greenhouse boards): labels/legends/headings first, then plain text blocks.
+    let a = el.parentElement;
+    for (let depth = 0; a && depth < 7; depth++, a = a.parentElement) {
+      for (const tags of ['legend, label, h1, h2, h3, h4, h5, h6', 'p, span, div']) {
+        let best = '';
+        for (const c of a.querySelectorAll(tags)) {
+          if (c.contains(el) || ofGroup(c) || c.querySelector('input, select, textarea')) continue;
+          if (!(c.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+          const t = (c.innerText || '').trim();
+          if (t.length > 2) best = t;   // keep the last one: the closest before the group
+        }
+        if (best) return best;
+      }
+    }
+    return '';
+  };
   const optionLabel = el => {
     if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return l.innerText; }
     return el.closest('label')?.innerText || el.value || '';
@@ -52,10 +83,15 @@ _COLLECT = r"""
     const raw = question(el);
     const required = el.required || el.getAttribute('aria-required') === 'true' || marked(raw);
     if (el.type === 'radio' || (el.type === 'checkbox' && el.name && document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`).length > 1)) {
-      const g = groups.get(el.name) || { key: el.name, label: clean(raw), required, type: el.type, options: [],
-                                         selector: `input[name="${el.name.replace(/"/g, '\\"')}"]`, name: el.name };
+      let g = groups.get(el.name);
+      if (!g) {
+        const q = groupQuestion(el);
+        g = { key: el.name, label: clean(q || raw), own_label: clean(raw), own_marked: marked(raw), required: false,
+              type: el.type, options: [], selector: `input[name="${el.name.replace(/"/g, '\\"')}"]`, name: el.name, q_raw: q };
+      }
       g.options.push(clean(optionLabel(el)));
-      g.required = g.required || required;
+      g.required = g.required || el.required || el.getAttribute('aria-required') === 'true'
+        || !!el.closest('[aria-required="true"]') || marked(g.q_raw);
       groups.set(el.name, g);
       continue;
     }
@@ -71,9 +107,10 @@ _COLLECT = r"""
       options: type === 'select' ? [...el.options].map(o => o.text.trim()).filter(t => t && !/^select\b/i.test(t)) : [],
     });
   }
-  for (const g of groups.values()) {
-    if (g.type === 'checkbox' && g.options.length === 1) {   // one box (+ a hidden twin): a single checkbox
-      fields.push({ ...g, type: 'checkbox', label: g.label || g.options[0], options: [] });
+  for (const { q_raw, own_label, own_marked, ...g } of groups.values()) {
+    if (g.type === 'checkbox' && g.options.length === 1) {   // one box (+ a hidden twin): its own label is the question
+      fields.push({ ...g, type: 'checkbox', label: own_label || g.label || g.options[0], options: [],
+                    required: g.required || own_marked });
     } else fields.push(g);
   }
   const captcha = !!document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], [data-sitekey], #hcaptchaSubmitBtn');
@@ -124,10 +161,17 @@ def _greenhouse_embed(url: str) -> str | None:
 
 
 def open_form(page: Page, url: str, source: str) -> None:
-    page.goto(apply_url(url, source), wait_until="domcontentloaded", timeout=60000)
+    embed = _greenhouse_embed(url) if source == "greenhouse" else None
+    try:
+        page.goto(apply_url(url, source), wait_until="domcontentloaded", timeout=60000)
+    except Exception:
+        # Some boards (Roblox) refuse the job page itself to an automated browser
+        # (net::ERR_HTTP2_PROTOCOL_ERROR) while Greenhouse's embed of the same form loads fine.
+        if not embed:
+            raise
+        page.goto(embed, wait_until="domcontentloaded", timeout=60000)
     # Some companies (Databricks, Coinbase…) redirect their Greenhouse page to their own careers site,
     # where the form sits in an iframe. Open Greenhouse's embed of the same form instead.
-    embed = _greenhouse_embed(url) if source == "greenhouse" else None
     if embed and "greenhouse.io" not in urlsplit(page.url).netloc:
         page.goto(embed, wait_until="domcontentloaded", timeout=60000)
     try:
