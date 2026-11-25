@@ -117,6 +117,9 @@ def fill(page: Page, fields: list[dict]) -> dict:
                 ok = _radio(page, f["selector"], str(v))
             elif t == "combobox":
                 ok = _combobox(page, f["selector"], str(v), bool(f.get("search")))
+                if not ok and re.search(r"school|university|college", f.get("label", ""), re.I):
+                    # A school missing from the form's own list: these lists offer "Other" for that.
+                    ok = _combobox(page, f["selector"], "Other", bool(f.get("search")))
             if ok:
                 filled.append(f["key"])
             else:
