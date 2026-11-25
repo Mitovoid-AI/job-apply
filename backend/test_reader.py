@@ -88,6 +88,23 @@ with sync_playwright() as p:
     ok = missing == []
     bad += not ok
     print("ok  " if ok else "FAIL", "after filling, nothing missing:", missing)
+
+    # A checkbox group gets the box matching its answer ticked, never just the first box.
+    grp = {**fields["tools"], "value": "Excel"}
+    filler.fill(page, [grp])
+    ticked = page.locator('input[name="tools"]').evaluate_all("els => els.filter(e => e.checked).map(e => e.value)")
+    ok = ticked == ["excel"]
+    bad += not ok
+    print("ok  " if ok else "FAIL", "checkbox group ticks only the answered box:", ticked)
+
+    # answers.py treats a required checkbox group as a question, not a consent box.
+    from .forms import answers
+    answers.llm.available = lambda: False  # no LLM here: an unanswered question must stay open, not "yes"
+    out = answers.answer_fields([{**fields["tools"], "required": True}], {"location": "Remote"}, "", None)
+    f = out["fields"][0]
+    ok = f.get("value") is None and f.get("source") == "need"
+    bad += not ok
+    print("ok  " if ok else "FAIL", "required checkbox group isn't auto-ticked:", f.get("value"), f.get("source"))
     browser.close()
 server.shutdown()
 print(f"{bad} FAILED" if bad else "all passed")

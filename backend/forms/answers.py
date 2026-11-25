@@ -126,28 +126,38 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict, job: dict | 
         return (" ".join(name[1:]) if len(name) > 1 else None), ""
     if re.search(r"^(full )?name\b|your name|full name", L):
         return a.get("full_name"), ""
-    if re.search(r"e-?mail", L):
+    # Contact fields only for short, direct labels: "Please email me about openings" or "years using
+    # Git(Hub)" or a policy text that mentions phones aren't asking for the address itself.
+    short = len(L) <= 45 and "?" not in L and not re.search(r"years|experience|policy|please|agree|consent", L)
+    if short and re.search(r"e-?mail", L):
         return a.get("email"), ""
-    if re.search(r"phone|mobile|contact number", L):
+    if short and re.search(r"phone|mobile|contact number", L):
         return a.get("phone"), ""
-    if re.search(r"linkedin", L):
+    if short and re.search(r"linkedin", L):
         return a.get("linkedin"), ""
-    if re.search(r"github", L):
+    if short and re.search(r"github", L):
         return a.get("github"), ""
-    if re.search(r"portfolio|personal (web)?site|^website|other website", L):
+    if short and re.search(r"portfolio|personal (web)?site|^website|other website", L):
         return a.get("portfolio"), ""
     if re.search(r"twitter|x\.com", L):
         return None, ""
     if ftype in ("combobox", "select") and re.fullmatch(r"country", L.strip()):
         return opt("India"), ""
-    if re.search(r"(current )?(location|city)\b", L) and not re.search(r"prefer|relocat|applying for|willing", L):
+    # Only a short "Location / City" question: "geographic location" inside a salary question isn't one.
+    # \b both sides: "ethni-city" isn't a city question.
+    if re.search(r"\b(location|city)\b", L) and len(L) <= 60 \
+            and not re.search(r"prefer|relocat|applying for|willing|salary|compensation|office|secondary", L):
+        if options:  # a country list: "India"; anything else (offices, US states): the LLM decides
+            pick = best_option(a.get("current_city"), options) or best_option("India", options)
+            return (pick, "") if pick else None
         return a.get("current_city"), ""
     if re.search(r"current (company|employer|organi[sz]ation)|^company$|^org", L):
         return a.get("current_company"), ""
     if re.search(r"designation|current (job )?title|current role|job title", L):
         return a.get("current_title"), ""
     numeric_only = bool(re.search(r"lakh|\blpa\b|in days|numeric|number of days", L))
-    if re.search(r"notice", L):
+    # The notice PERIOD, not a "Privacy / GDPR / Data Protection Notice" to acknowledge.
+    if re.search(r"notice", L) and not re.search(r"privacy|gdpr|data protection|acknowledg|policy|notices", L):
         n = str(a.get("notice_period") or "")
         if re.search(r"immediate", n, re.I):
             return ("0" if numeric_only else "Immediate"), ""
@@ -191,11 +201,12 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict, job: dict | 
             pick = opt("Yes" if where == "india" else "No")
             return (pick, "") if pick else None
         return (a.get("work_authorization_india") if where == "india" else a.get("work_authorization_abroad")), ""
-    if re.search(r"how did you (hear|come to know|find)|source|referr?al source", L) and options:
+    # \bsource\b: "third-party resources" in a consent text isn't a "how did you hear" question.
+    if re.search(r"how did you (hear|come to know|find)|\bsource\b|referr?al source", L) and options:
         pick = None
         for want in (a.get("how_did_you_hear"), "Website", "Company website", "Careers page", "Job board", "Other"):
             pick = pick or best_option(want, options)
-        return pick, ""
+        return (pick, "") if pick else None
     if EEO.search(L):
         # The candidate's own answers where they gave one; otherwise the form's decline option.
         mine = []
@@ -221,6 +232,15 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict, job: dict | 
                 return pick, ""
         return None, ""
     if re.search(r"school|university|college|institut", L):
+        # "Did you graduate from a 4 year university?" is a yes/no question, and "Law School Class Rank"
+        # isn't asking for the name: only "School", "University name", "Which college…" are.
+        if re.match(r"\s*(did|do|does|have|has|are|were|is|will|can)\b", L) or \
+                re.search(r"rank|transcript|gpa|grade|year|degree in|law school|high school", L) or \
+                (options and best_option("Yes", options) and best_option("No", options)):
+            return None
+        if options:
+            pick = best_option(a.get("university"), options)
+            return (pick, "") if pick else None
         return a.get("university"), ""
     if re.fullmatch(r"degree", L.strip()) or re.search(r"highest (degree|qualification)", L):
         if options:
@@ -240,8 +260,31 @@ def rule_value(label: str, ftype: str, options: list[str], a: dict, job: dict | 
     if re.search(r"end (date )?year|graduation year|year of (passing|graduation)", L):
         return str(a.get("education_end_year") or a.get("graduation_year") or "") or None, ""
     if re.search(r"\bc?gpa\b|cgpa", L):
-        return (str(a.get("cgpa")) if a.get("cgpa") else None), ""
-    if re.search(r"12th|class xii|class 12|higher secondary|intermediate", L):
+        if re.search(r"\(graduate\)|graduate gpa|doctor|phd|master|post-?grad", L) and not re.search(r"undergrad", L):
+            if options:  # no graduate or doctoral degree
+                pick = next((best_option(w, options) for w in ("Not applicable", "Other/Not Applicable", "N/A")
+                             if best_option(w, options)), None)
+                return (pick, "no graduate/doctoral degree") if pick else None
+            return "N/A", "no graduate/doctoral degree"
+        gpa = a.get("cgpa")
+        if not gpa:
+            return None, ""
+        if options:
+            pick = best_option(gpa, options)
+            if not pick and any("out of 4" in _norm(o) for o in options):
+                # 7.6/10 -> about 3.0/4.0: a rough linear conversion; the nearest option at or below it.
+                g4 = round(float(_num(gpa)) / float(_num(a.get("cgpa_scale")) or 10) * 4, 1)
+                best = None
+                for o in options:
+                    m = re.match(r"\s*(\d(?:\.\d+)?)\s*out of 4", o, re.I)
+                    if m and float(m.group(1)) <= g4 and (best is None or float(m.group(1)) > best[0]):
+                        best = (float(m.group(1)), o)
+                pick = best[1] if best else None
+            return (pick, f"CGPA {gpa}/{a.get('cgpa_scale') or 10} on a 4.0 scale (linear)") if pick else None
+        return str(gpa), ""
+    # "Intermediate" = class 12 in India, but not in "Beginner / Intermediate / Advanced".
+    if re.search(r"12th|class xii|class 12|higher secondary|intermediate", L) \
+            and not re.search(r"beginner|advanced|expert|proficien|level", L):
         return (str(a.get("class_12_percent")) if a.get("class_12_percent") else None), ""
     if re.search(r"10th|class x\b|class 10|secondary school|matric", L):
         return (str(a.get("class_10_percent")) if a.get("class_10_percent") else None), ""
@@ -293,6 +336,10 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
                 f.update(value=resume_pdf, source="resume")
             out.append(f)
             continue
+        # A group of checkboxes ("Are you authorized…? [ ] Yes, no visa needed [ ] No, I need support") is a
+        # choice question like a radio group, not a consent box: never just "tick" it.
+        if ftype == "checkbox" and len(f.get("options") or []) > 1:
+            ftype = "radio_like"
         if ftype == "checkbox":
             if MARKETING.search(label) and not f["required"]:
                 f["note"] = "marketing opt-in: left unticked"
@@ -302,6 +349,12 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
             out.append(f)
             continue
         hit = rule_value(label, ftype, f.get("options") or [], a, job)
+        opts = f.get("options") or []
+        if hit is not None and hit[0] not in (None, "") and opts:
+            match = best_option(hit[0], opts)
+            # A rule answer that isn't one of the question's options is a misfire ("Gurugram" for a race
+            # question, "15 days" for a privacy notice): drop it and let the LLM pick a real option.
+            hit = (match, hit[1]) if match else None
         if hit is not None:
             value, note = hit
             if value not in (None, ""):
