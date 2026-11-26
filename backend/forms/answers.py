@@ -22,6 +22,18 @@ ONLY_YOU = re.compile(
     r"(know|heard) (about|of) .{0,40}before|before (our|this) reach|"
     r"date of birth|\bdob\b|marital|passport|pan (card|number)|aadhaar|service bond|disciplinary", re.I)
 
+# "Are you a human / an AI agent?" and anti-bot puzzles ("solve for X: 1 + X = 3"): never answered for
+# the user, by a rule or the AI. Automatic submitting skips any form that has one (autoapply.py).
+BOT_CHECK = re.compile(
+    r"\b(?:if|are)\s+you\s+(?:are\s+)?(?:an?\s+)?(?:ai\b|ai[- ]agent|llm|large language model|bot\b|robot|automated)"
+    r"|\bi\s*(?:am|'m)\s+(?:a\s+)?human\b|\bi\s*(?:am|'m)\s+an?\s+(?:ai|llm|bot)\b|not a robot|captcha"
+    r"|prevent(?:ing)? automated|solve for x|\d\s*[-+*x×]\s*x\s*=\s*\d", re.I)
+
+
+def is_bot_check(field: dict) -> bool:
+    return bool(BOT_CHECK.search(" ".join([field.get("label") or "", *(field.get("options") or [])])))
+
+
 _INDIA = re.compile(r"\bindia\b|bengaluru|bangalore|hyderabad|pune|mumbai|gurgaon|gurugram|noida|delhi|chennai|"
                     r"kolkata|ahmedabad|jaipur|kochi|chandigarh", re.I)
 _ABROAD = re.compile(r"united states|america|united kingdom|britain|england|\beurope|\beu\b|canada|australia|"
@@ -340,6 +352,10 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
         # choice question like a radio group, not a consent box: never just "tick" it.
         if ftype == "checkbox" and len(f.get("options") or []) > 1:
             ftype = "radio_like"
+        if is_bot_check(f):
+            f.update(source="need", note="are-you-human / anti-bot question: answer it yourself")
+            out.append(f)
+            continue
         if ftype == "checkbox":
             if MARKETING.search(label) and not f["required"]:
                 f["note"] = "marketing opt-in: left unticked"

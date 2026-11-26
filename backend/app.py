@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import apply, jd, jobs, llm, prepare, profile, runners, settings, tasks, window
+from . import apply, autoapply, jd, jobs, llm, prepare, profile, runners, score, settings, tasks, window
 
 
 def load_token() -> str:
@@ -81,6 +81,8 @@ def job_detail(job_id: str):
     job = _job_or_404(job_id)
     cached = jd.get(job_id) or jd.ensure(job) or {}  # fetch on first open if the scan missed it
     job["fit"] = jd.fit_for(job_id)
+    if not job.get("ai_grade") and job.get("source") != "linkedin" and cached.get("text") and llm.available():
+        tasks.start("grade", job_id, lambda: score.ai_grade(job))  # AI grade on first open, in the background
     report = ((job.get("pipeline") or {}).get("evaluation") or {}).get("report")
     report_text = None
     if report:
@@ -183,6 +185,13 @@ def evaluate(job_id: str):
     return tasks.start("evaluate", job_id, lambda: runners.evaluate(job))
 
 
+@app.post("/api/jobs/{job_id}/grade")
+def grade(job_id: str):
+    """AI grade (A-F, 0-100, gaps) with the LLM from .env."""
+    job = _job_or_404(job_id)
+    return tasks.start("grade", job_id, lambda: score.ai_grade(job))
+
+
 @app.post("/api/jobs/{job_id}/prepare")
 def prepare_one(job_id: str):
     job = _job_or_404(job_id)
@@ -219,6 +228,43 @@ def submit_from_dashboard(name: str, n: int):
 @app.get("/api/apply/window")
 def window_state():
     return window.state()
+
+
+class AutoApply(BaseModel):
+    job_ids: list[str]
+
+
+@app.get("/api/autoapply")
+def autoapply_state():
+    return autoapply.state()
+
+
+@app.post("/api/autoapply")
+def autoapply_start(body: AutoApply):
+    """You ticked these jobs and pressed Apply: prepare and submit them in a hidden browser."""
+    try:
+        return autoapply.start(body.job_ids)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/autoapply/stop")
+def autoapply_stop():
+    return autoapply.stop()
+
+
+class EmailCode(BaseModel):
+    job_id: str
+    code: str
+
+
+@app.post("/api/autoapply/code")
+def autoapply_code(body: EmailCode):
+    """The code the site emailed you, typed by you: the waiting form is finished with it."""
+    try:
+        return autoapply.give_code(body.job_id, body.code)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/apply/batches/{name}/jobs/{n}/submitted")

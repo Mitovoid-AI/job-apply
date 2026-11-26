@@ -1,7 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FIT_LABEL, STATUS_LABEL, initials, yearsText } from '@/lib/format'
-import type { Fit, Status } from '@/lib/types'
+import type { AiGrade, Fit, MatchScore, Status } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const FIT_STYLE = {
@@ -44,6 +44,30 @@ export function GradeBadge({ grade, score }: { grade?: string | null; score?: nu
       {grade}
       {score != null ? ` · ${Number(score).toFixed(1)}` : ''}
     </Badge>
+  )
+}
+
+// Quick match score (every job) plus the AI grade letter once a job has one.
+export function MatchBadge({ match, ai }: { match?: MatchScore | null; ai?: AiGrade | null }) {
+  if (!match && !ai) return <span className="text-xs text-muted-foreground">—</span>
+  const s = match?.score ?? 0
+  const tone = s >= 80 ? GRADE_STYLE.A : s >= 65 ? GRADE_STYLE.B : s >= 50 ? GRADE_STYLE.C : GRADE_STYLE.F
+  const badge = (
+    <span className="inline-flex items-center gap-1">
+      {match && <Badge variant="secondary" className={cn('font-medium tabular-nums', tone)}>{match.score}</Badge>}
+      {ai && <Badge variant="outline" className={cn('font-medium', GRADE_STYLE[ai.grade] ?? '')}>AI {ai.grade}</Badge>}
+    </span>
+  )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{badge}</TooltipTrigger>
+      <TooltipContent className="max-w-xs space-y-1 text-left">
+        {ai && <p>AI {ai.grade}{ai.score != null ? ` (${ai.score})` : ''}: {ai.summary}</p>}
+        {!!match?.skills.length && <p>Shared skills: {match.skills.join(', ')}</p>}
+        {!!(ai?.gaps.length || match?.gaps.length) && <p>Gaps: {(ai?.gaps.length ? ai.gaps : match!.gaps).join(', ')}</p>}
+        {!ai && <p className="opacity-70">Quick score from your CV. Open the job for an AI grade.</p>}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

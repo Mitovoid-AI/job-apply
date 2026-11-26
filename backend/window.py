@@ -188,14 +188,11 @@ def _run(batch_name: str, n: int, headless: bool, max_wait: float, submit: bool 
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             reader.open_form(page, job["url"], source)
             _set(status="filling")
-            live = reader.read_page(page)["fields"]
-            fields = _merge(live, job.get("fields", []))
-            if job.get("resume_pdf"):
-                for f in fields:
-                    if f["type"] == "file" and (re.search(r"resume|cv", f["label"], re.I) or f["key"] == "resume"):
-                        f["value"] = job["resume_pdf"]
-            report = filler.fill(page, fields)
-            missing = filler.unfilled_required(page, fields)
+            from .forms.flow import fill_form  # also answers questions that appear after others are filled
+            res = fill_form(page, job.get("fields", []), job, job.get("resume_pdf"))
+            report = {"problems": res["problems"]}
+            # An are-you-human / anti-bot question is never answered for you: Submit leaves it to you.
+            missing = res["missing"] + [f"{q} (answer it yourself)" for q in res["bot_check"] if q not in res["missing"]]
             start_url = page.url
             if submit:  # the user clicked Submit on the dashboard for this job and confirmed
                 outcome = _auto_submit(page, missing, start_url)

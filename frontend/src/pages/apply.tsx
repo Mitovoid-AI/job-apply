@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
-import { AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MonitorUp, Send, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MonitorUp, Send, ShieldCheck, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -17,8 +17,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { AppShell } from '@/components/app-shell'
 import { CompanyAvatar, FitBadge, GradeBadge } from '@/components/badges'
 import { useTasks } from '@/components/tasks'
-import { api, patch, pdfUrl } from '@/lib/api'
-import type { Batch, BatchField, BatchJob, BatchSummary, WindowState } from '@/lib/types'
+import { api, patch, pdfUrl, post } from '@/lib/api'
+import type {
+  AutoApplyItem, AutoApplyRun, AutoApplyState, Batch, BatchField, BatchJob, BatchSummary, WindowState,
+} from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const SOURCE_STYLE: Record<BatchField['source'], string> = {
@@ -289,6 +291,137 @@ function JobBlock({ batch, job }: { batch: string; job: BatchJob }) {
   )
 }
 
+// ── Automatic apply (jobs ticked on the Jobs page, submitted in a hidden browser) ──
+const RUN_LABEL: Record<AutoApplyState, string> = {
+  queued: 'Waiting', preparing: 'Preparing', ready: 'Ready to submit', filling: 'Filling the form',
+  submitting: 'Submitting', code_needed: 'Email code needed', applied: 'Applied', needs_you: 'Needs you',
+  unconfirmed: 'Unconfirmed', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped', interrupted: 'Interrupted',
+}
+const RUN_TONE: Partial<Record<AutoApplyState, string>> = {
+  applied: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400',
+  code_needed: 'bg-sky-500/15 text-sky-700 dark:text-sky-400',
+  needs_you: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+  unconfirmed: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+  failed: 'bg-rose-500/12 text-rose-700 dark:text-rose-400',
+}
+const WORKING: AutoApplyState[] = ['queued', 'preparing', 'ready', 'filling', 'submitting']
+const RUN_ORDER: AutoApplyState[] = ['code_needed', 'needs_you', 'submitting', 'filling', 'ready', 'preparing', 'queued',
+  'unconfirmed', 'failed', 'applied', 'skipped', 'stopped', 'interrupted']
+const CAN_OPEN: AutoApplyState[] = ['needs_you', 'failed', 'stopped', 'interrupted']
+
+function CodeBox({ item }: { item: AutoApplyItem }) {
+  const qc = useQueryClient()
+  const [code, setCode] = useState('')
+  const send = useMutation({
+    mutationFn: () => post<AutoApplyRun>('/autoapply/code', { job_id: item.job_id, code }),
+    onSuccess: run => {
+      qc.setQueryData(['autoapply'], run)
+      setCode('')
+    },
+    onError: e => toast.error((e as Error).message),
+  })
+  return (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); if (code.trim()) send.mutate() }}>
+      <Input value={code} onChange={e => setCode(e.target.value)} placeholder="Code from the email" autoComplete="off"
+        aria-label={`Email code for ${item.company}`} className="h-8 w-44 font-mono" />
+      <Button size="sm" type="submit" disabled={!code.trim() || send.isPending}><Send /> Send code</Button>
+      <span className="text-xs text-muted-foreground">
+        Sent to {item.code_hint ?? 'your email'}{item.code_expires ? ` · the form waits until ${item.code_expires.slice(11, 16)}` : ''}
+      </span>
+    </form>
+  )
+}
+
+function AutoApplyPanel({ onOpenBatch }: { onOpenBatch: (batch: string) => void }) {
+  const qc = useQueryClient()
+  const { start, isRunning } = useTasks()
+  const { data: run } = useQuery({
+    queryKey: ['autoapply'],
+    queryFn: () => api<AutoApplyRun>('/autoapply'),
+    refetchInterval: q => (['running', 'stopping'].includes(q.state.data?.status ?? '') ? 2000 : false),
+  })
+  const stop = useMutation({
+    mutationFn: () => post<AutoApplyRun>('/autoapply/stop'),
+    onSuccess: r => qc.setQueryData(['autoapply'], r),
+    onError: e => toast.error((e as Error).message),
+  })
+  const last = useRef(run?.status)
+  useEffect(() => {  // a finished run changes batches, the tracker and job statuses
+    if (last.current && last.current !== run?.status && run?.status === 'done') qc.invalidateQueries()
+    last.current = run?.status
+  }, [run?.status, qc])
+  if (!run || !run.jobs?.length) return null
+
+  const c = run.counts ?? {}
+  const total = run.jobs.length
+  const working = WORKING.reduce((n, s) => n + (c[s] ?? 0), 0)
+  const status = {
+    running: `Applying in a hidden browser: ${c.applied ?? 0} of ${total} applied so far.`,
+    stopping: 'Stopping: the job in progress finishes, forms waiting for a code keep waiting.',
+    done: `Finished${run.finished_at ? ` at ${run.finished_at.slice(11, 16)}` : ''}: ${c.applied ?? 0} of ${total} applied.`,
+    interrupted: 'The dashboard stopped during this run. Tick the jobs again to retry them.',
+    idle: '',
+  }[run.status]
+  const rows = [...run.jobs].sort((a, b) => RUN_ORDER.indexOf(a.state) - RUN_ORDER.indexOf(b.state))
+
+  return (
+    <Card className="mb-4">
+      <CardHeader className="flex flex-row flex-wrap items-center gap-3 space-y-0">
+        <div className="min-w-0 flex-1">
+          <CardTitle className="text-base">Automatic apply</CardTitle>
+          <p className="text-sm text-muted-foreground">{status}</p>
+        </div>
+        {run.status === 'running' && (
+          <Button size="sm" variant="outline" onClick={() => stop.mutate()} disabled={stop.isPending}>
+            <Square /> Stop
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          {!!c.code_needed && <Badge variant="secondary" className={RUN_TONE.code_needed}>{c.code_needed} need an email code</Badge>}
+          {!!c.needs_you && <Badge variant="secondary" className={RUN_TONE.needs_you}>{c.needs_you} need you</Badge>}
+          {!!working && <Badge variant="secondary">{working} in progress</Badge>}
+          {!!c.applied && <Badge variant="secondary" className={RUN_TONE.applied}>{c.applied} applied</Badge>}
+          {!!c.unconfirmed && <Badge variant="secondary" className={RUN_TONE.unconfirmed}>{c.unconfirmed} unconfirmed</Badge>}
+          {!!c.failed && <Badge variant="secondary" className={RUN_TONE.failed}>{c.failed} failed</Badge>}
+          {!!c.skipped && <Badge variant="secondary">{c.skipped} skipped</Badge>}
+        </div>
+        <div className="divide-y">
+          {rows.map(it => (
+            <div key={it.job_id} className="space-y-1.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <CompanyAvatar name={it.company} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{it.title}</div>
+                  <div className="truncate text-xs text-muted-foreground">{it.company}</div>
+                </div>
+                <Badge variant="secondary" className={cn('font-normal', RUN_TONE[it.state])}>
+                  {WORKING.includes(it.state) && <Loader2 className="animate-spin" />}
+                  {RUN_LABEL[it.state]}
+                </Badge>
+              </div>
+              {it.state === 'applied' && it.proof
+                ? <p className="pl-10 text-xs text-emerald-700 dark:text-emerald-400">Confirmed by the site: “{it.proof}”</p>
+                : it.reason && <p className="pl-10 text-xs text-muted-foreground">{it.reason}</p>}
+              {it.state === 'code_needed' && <div className="pl-10"><CodeBox item={it} /></div>}
+              {CAN_OPEN.includes(it.state) && it.batch && it.n != null && (
+                <div className="flex flex-wrap gap-2 pl-10">
+                  <Button size="sm" variant="outline" disabled={isRunning('window')}
+                    onClick={() => start(`/apply/batches/${it.batch}/jobs/${it.n}/open`, `Form for ${it.company}`)}>
+                    <MonitorUp /> Open filled form
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => onOpenBatch(it.batch!)}>Edit answers</Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 export default function ApplyPage() {
   const [params, setParams] = useSearchParams()
   const { data: batches = [], isLoading } = useQuery({ queryKey: ['batches'], queryFn: () => api<BatchSummary[]>('/apply/batches') })
@@ -310,6 +443,7 @@ export default function ApplyPage() {
 
   return (
     <AppShell title="Apply">
+      <AutoApplyPanel onOpenBatch={b => setParams({ batch: b })} />
       {!isLoading && batches.length === 0 ? (
         <div className="mx-auto flex max-w-md flex-col items-center gap-3 py-16 text-center">
           <Send className="size-8 text-muted-foreground" />

@@ -32,20 +32,28 @@ and Claude Code.
   - **Open filled form**: the same window, but you press the site's Submit button yourself.
 
   Either way, the confirmation page marks the job Applied.
+- **Automatic apply:** tick jobs on the Jobs page (each has a 0–100 match score; the best ~200 a day,
+  and any job you open, also get an AI grade) and press **Apply to N jobs**. Each job gets its tailored
+  resume and answers, then a hidden browser fills the form and presses Submit, with nothing on screen.
+  You follow it on the Apply page. It comes back to you only for what software must not do for you:
+  an email code the site sends to "confirm you're a human" (type it on the Apply page and the waiting
+  form finishes), a CAPTCHA, a question only you can answer, or an "are you a human / an AI?" question.
+  A job counts as applied only when the site's confirmation page shows.
 - **Track:** a status board from "to apply" to "offer".
 
-Nothing is submitted without your click for that one job: the dashboard's Submit button, the site's
-own button, or telling Claude Code to, job by job (see `modes/apply.md`). There's no "submit all", and
-CAPTCHAs are never solved or worked around.
+Nothing is submitted without your click: the Submit button for one job, Apply for the jobs you ticked,
+the site's own button, or telling Claude Code to, job by job (see `modes/apply.md`). CAPTCHAs are never
+solved or worked around, email codes are never read from your inbox, and the hidden browser isn't
+disguised to get past bot checks.
 
 ## Screens
 
 | Screen | What it does |
 |---|---|
 | Overview | Matches, jobs that fit your experience, a funnel, and what needs your attention |
-| Jobs | Filterable table (experience, grade, status, company, posted) with an experience badge (fits / stretch / too senior). Click a job for its description, evaluation, resume preview and actions. Import LinkedIn alert is here |
+| Jobs | Filterable table (match, experience, grade, status, company, posted), best match first, with an experience badge (fits / stretch / too senior). Tick jobs and press Apply to N jobs. Click a job for its description, match details and AI grade, evaluation, resume preview and actions. Import LinkedIn alert is here |
 | Pipeline | Drag-and-drop board of tracked jobs by status |
-| Apply | Prepared applications: check or edit any answer, approve AI drafts, then Submit (it presses the site's button for you) or Open filled form (you press it) |
+| Apply | The automatic apply run (progress, a box for each email code, Stop), then prepared applications: check or edit any answer, approve AI drafts, then Submit (it presses the site's button for you) or Open filled form (you press it) |
 | Profile | The answers application forms ask for (notice period, CTC, LinkedIn…) |
 | Settings | Checks that Node, the tailor and Claude Code are set up |
 

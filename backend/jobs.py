@@ -54,7 +54,7 @@ def list_jobs() -> list[dict]:
     seconds, so the result is kept for 30 s, or until a scan, the tracker, the LinkedIn jobs, the
     profile or the JD cache changes. Callers get copies, so they may change them."""
     key = tuple(_mtime(p) for p in (settings.SCAN_RESULTS, settings.PIPELINE, settings.LINKEDIN_JOBS,
-                                    settings.PROFILE, settings.JD_CACHE))
+                                    settings.PROFILE, settings.JD_CACHE, settings.CV, settings.DATA / "ai_grades.json"))
     if _LIST_CACHE["key"] == key and time.monotonic() - _LIST_CACHE["at"] < 30:
         return [dict(r) for r in _LIST_CACHE["rows"]]
     rows = _build_list()
@@ -101,6 +101,11 @@ def _build_list() -> list[dict]:
     for p in pipeline:
         if p.get("url") and norm_url(p["url"]) not in seen:
             rows.append(row({}, p, False))
+    from . import score  # match score (every job) and AI grade (the jobs graded so far)
+    scores, grades = score.scores_for(rows), score.ai_grades()
+    for r in rows:
+        r["match_score"] = scores.get(r["id"])
+        r["ai_grade"] = grades.get(r["id"])
     return rows
 
 

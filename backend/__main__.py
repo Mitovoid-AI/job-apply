@@ -57,6 +57,9 @@ def main() -> None:
     if settings.DAILY_SCAN_AT:
         threading.Thread(target=_daily_scan, args=(settings.DAILY_SCAN_AT,), daemon=True).start()
         print(f"Daily scan at {settings.DAILY_SCAN_AT}", flush=True)
+    from . import llm, score
+    if llm.available():  # AI grades for the best-scored jobs, once a day
+        threading.Thread(target=score.daily_grader, daemon=True).start()
     if not args.no_browser:
         threading.Timer(1.0, _open_browser, args=(url,)).start()
     uvicorn.run(app, host=settings.HOST, port=args.port, log_level="warning")

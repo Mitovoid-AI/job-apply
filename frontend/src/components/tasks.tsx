@@ -21,7 +21,7 @@ const Ctx = createContext<TasksContext | null>(null)
 
 const defaultLabel = (t: Task) =>
   ({ scan: 'Scan', discover: 'Finding companies', resume: 'Resume build', evaluate: 'Evaluation',
-     prepare: 'Preparing applications', window: 'Form window' })[t.kind]
+     prepare: 'Preparing applications', window: 'Form window', grade: 'AI grade' })[t.kind]
 
 function doneMessage(t: Task, label: string) {
   const r = (t.result ?? {}) as Record<string, unknown>
