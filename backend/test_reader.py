@@ -36,6 +36,20 @@ PAGE = """<html><body><form>
 <label for="c1">I agree to the privacy policy *</label><input type="checkbox" id="c1" name="consent" value="1">
 
 <label for="nm">Full name *</label><input id="nm" name="nm" required>
+
+<div role="group" aria-labelledby="upload-label-resume" aria-required="true" class="file-upload">
+  <div id="upload-label-resume" class="label upload-label">Resume/CV<span class="required">*</span></div>
+  <div class="file-upload__wrapper"><button type="button">Attach</button><label class="visually-hidden" for="resume">Attach</label>
+  <input id="resume" class="visually-hidden" type="file"></div></div>
+<script>  // like Greenhouse: once a file is chosen, the input is replaced by the file's name
+document.getElementById('resume').addEventListener('change', e => {
+  const name = e.target.files[0].name;
+  e.target.closest('.file-upload__wrapper').innerHTML = '<div class="file-upload__filename"><p>' + name + '</p></div>';
+});</script>
+<div role="group" aria-labelledby="upload-label-cover_letter" aria-required="false" class="file-upload">
+  <div id="upload-label-cover_letter" class="label upload-label">Cover Letter</div>
+  <button type="button">Attach</button><label class="visually-hidden" for="cover_letter">Attach</label>
+  <input id="cover_letter" class="visually-hidden" type="file"></div>
 </form></body></html>"""
 
 WANT = {  # key: (label, required, type, options)
@@ -46,6 +60,8 @@ WANT = {  # key: (label, required, type, options)
     "tools": ("Which tools have you used?", False, "checkbox", ["SQL", "Excel"]),
     "consent": ("I agree to the privacy policy", True, "checkbox", []),
     "nm": ("Full name", True, "text", []),
+    "resume": ("Resume/CV", True, "file", []),  # Greenhouse: the question is on the group, not the "Attach" label
+    "cover_letter": ("Cover Letter", False, "file", []),
 }
 
 
@@ -88,6 +104,18 @@ with sync_playwright() as p:
     ok = missing == []
     bad += not ok
     print("ok  " if ok else "FAIL", "after filling, nothing missing:", missing)
+
+    # An empty required resume upload is reported; once a file is attached it isn't.
+    up = fields["resume"]
+    missing = filler.unfilled_required(page, [up])
+    ok = missing == ["Resume/CV"]
+    bad += not ok
+    print("ok  " if ok else "FAIL", "empty required resume reported:", missing)
+    filler.fill(page, [{**up, "value": __file__}])
+    missing = filler.unfilled_required(page, [up])
+    ok = missing == []
+    bad += not ok
+    print("ok  " if ok else "FAIL", "attached resume not reported:", missing)
 
     # A checkbox group gets the box matching its answer ticked, never just the first box.
     grp = {**fields["tools"], "value": "Excel"}

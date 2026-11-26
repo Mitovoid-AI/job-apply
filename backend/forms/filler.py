@@ -104,6 +104,10 @@ def fill(page: Page, fields: list[dict]) -> dict:
             ok = True
             if t == "file":
                 loc.set_input_files(v, timeout=10000)
+                for _ in range(30):  # Greenhouse uploads the file first, then shows its name
+                    if page.evaluate(_READBACK, f["selector"]):
+                        break
+                    page.wait_for_timeout(500)
             elif t == "text" and loc.evaluate(_IS_LOCATION_TYPEAHEAD):
                 ok = _location_typeahead(page, f["selector"], str(v))
             elif t in ("text", "textarea"):
@@ -138,7 +142,12 @@ def fill(page: Page, fields: list[dict]) -> dict:
 _READBACK = r"""
 (sel) => {
   const el = document.querySelector(sel);
-  if (!el) return null;
+  if (!el) {  // Greenhouse swaps an upload's input for the attached file's name
+    const id = sel.startsWith('#') ? sel.slice(1).replace(/\\(.)/g, '$1') : '';
+    const g = id && [...document.querySelectorAll('[aria-labelledby]')].find(x => x.getAttribute('aria-labelledby') === 'upload-label-' + id);
+    const shown = g && g.querySelector('.file-upload__filename');
+    return shown ? shown.innerText.trim() : null;
+  }
   if (el.type === 'file') return el.files && el.files.length ? el.files[0].name : '';
   if (el.type === 'checkbox') return el.checked ? 'yes' : '';
   if (el.getAttribute('role') === 'combobox') {

@@ -80,8 +80,15 @@ _COLLECT = r"""
     if (skip(el)) continue;
     const isFile = el.type === 'file';
     if (!isFile && !vis(el)) continue;
-    const raw = question(el);
-    const required = el.required || el.getAttribute('aria-required') === 'true' || marked(raw);
+    let raw = question(el);
+    // Greenhouse: an upload's own label is its "Attach" button; the question ("Resume/CV *") and the
+    // required flag are on the enclosing group.
+    const grp = isFile && /^\s*(attach|upload( file)?|choose file|browse)\s*$/i.test(raw || '')
+      && el.closest('[role="group"][aria-labelledby]');
+    const gq = grp ? grp.getAttribute('aria-labelledby').split(/\s+/).map(i => document.getElementById(i)?.innerText || '').join(' ') : '';
+    if (gq.trim()) raw = gq;
+    const required = el.required || el.getAttribute('aria-required') === 'true' || marked(raw)
+      || (!!gq.trim() && grp.getAttribute('aria-required') === 'true');
     if (el.type === 'radio' || (el.type === 'checkbox' && el.name && document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`).length > 1)) {
       let g = groups.get(el.name);
       if (!g) {

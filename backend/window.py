@@ -192,7 +192,7 @@ def _run(batch_name: str, n: int, headless: bool, max_wait: float, submit: bool 
             fields = _merge(live, job.get("fields", []))
             if job.get("resume_pdf"):
                 for f in fields:
-                    if f["type"] == "file" and re.search(r"resume|cv", f["label"], re.I):
+                    if f["type"] == "file" and (re.search(r"resume|cv", f["label"], re.I) or f["key"] == "resume"):
                         f["value"] = job["resume_pdf"]
             report = filler.fill(page, fields)
             missing = filler.unfilled_required(page, fields)
