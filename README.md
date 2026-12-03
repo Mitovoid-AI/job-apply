@@ -10,12 +10,20 @@ and Claude Code.
     `data/companies.json`. It takes several minutes, runs on its own when your roles or locations
     change and once a week (with `DAILY_SCAN_AT` set), and has its own button.
   - **Scan now** checks today's openings at those companies plus the starting list in
-    `portals/india.yml`, then reads how many years of experience each job asks for.
+    `portals/india.yml`, then reads how many years of experience each job asks for. It also searches
+    five free remote-job boards (Himalayas, Jobicy, We Work Remotely, Remote OK, Remotive) and keeps
+    the remote jobs open to people in India (the board lists India, Asia / APAC or worldwide) that
+    match your roles. They show as "remote, via <board>" and link to the board's page, where you apply.
 
   A job matches when its title names one of your roles (the role's words in order, at most one
   extra word between them, or "Engineer, Machine Learning" style). If your roles are AI/ML, other
   AI/ML titles (Data Scientist, SDE - AI…) also show, labelled adjacent and hidden on the Jobs page
   until you switch them on. Add `- Anywhere` to `locations` to search every country.
+
+  Each listing shows once: postings with the same company and title count as one job, ignoring a
+  place at the end of the title ("Software Engineer - Aarhus, Denmark", "... - Bangalore, India"), case
+  and emoji. Of the copies, the scan keeps the one in your tracker, else the one in India, else a remote
+  one, else the newest. A tracked copy that isn't the kept one still shows, marked not in latest scan.
 - **LinkedIn alerts:** paste a LinkedIn job-alert email on the Jobs page (or drop `.eml` files in
   `data/linkedin-alerts/`) to add its jobs. Only the email is read; LinkedIn isn't contacted.
 - **Evaluate:** grades a job A–F against your CV, using Claude Code in the background.
@@ -32,8 +40,9 @@ and Claude Code.
   - **Open filled form**: the same window, but you press the site's Submit button yourself.
 
   Either way, the confirmation page marks the job Applied.
-- **Automatic apply:** tick jobs on the Jobs page (each has a 0–100 match score; the best ~200 a day,
-  and any job you open, also get an AI grade) and press **Apply to N jobs**. Each job gets its tailored
+- **Automatic apply:** tick jobs on the Jobs page (each has a 0–100 match score; every job also gets an
+  AI grade from Claude Opus 5.5 through your signed-in `claude` CLI: a job you open at once, the rest
+  once a day, best match first, until Claude's usage limit stops it for the day) and press **Apply to N jobs**. Each job gets its tailored
   resume and answers, then a hidden browser fills the form and presses Submit, with nothing on screen.
   You follow it on the Apply page. It comes back to you only for what software must not do for you:
   an email code the site sends to "confirm you're a human" (type it on the Apply page and the waiting
@@ -51,7 +60,7 @@ disguised to get past bot checks.
 | Screen | What it does |
 |---|---|
 | Overview | Matches, jobs that fit your experience, a funnel, and what needs your attention |
-| Jobs | Filterable table (match, experience, grade, status, company, posted), best match first, with an experience badge (fits / stretch / too senior). Tick jobs and press Apply to N jobs. Click a job for its description, match details and AI grade, evaluation, resume preview and actions. Import LinkedIn alert is here |
+| Jobs | Filterable table (match, experience, grade, status, company, posted, remote), best match first, with an experience badge (fits / stretch / too senior). Tick jobs and press Apply to N jobs. Click a job for its description, match details and AI grade, evaluation, resume preview and actions. Import LinkedIn alert is here |
 | Pipeline | Drag-and-drop board of tracked jobs by status |
 | Apply | The automatic apply run (progress, a box for each email code, Stop), then prepared applications: check or edit any answer, approve AI drafts, then Submit (it presses the site's button for you) or Open filled form (you press it) |
 | Profile | The answers application forms ask for (notice period, CTC, LinkedIn…) |
@@ -86,7 +95,8 @@ python -m backend          # or double-click start-dashboard.cmd
 
 It prints a link like `http://127.0.0.1:8765/#token=…` and opens it in your default browser, or in
 `DASHBOARD_BROWSER` if set (for a Chromium-based browser that wraps Brave or Chrome, also set
-`DASHBOARD_BROWSER_PROFILE` to its profile folder so the link opens in the running window). Double-click `dashboard.pyw`
+`DASHBOARD_BROWSER_PROFILE` to its profile folder so the link opens in the running window; for Gamblium,
+point it at `app\gamblium.exe`, which is started as `launch --auto-dark` like its own shortcuts). Double-click `dashboard.pyw`
 to run it without a console window (logs go to `data/dashboard.log`). To scan every morning, set
 `DAILY_SCAN_AT=09:00` in `.env`; the scan runs while the dashboard is running. When the company list
 is missing, a week old or out of date with your profile, that morning run is Find companies instead
@@ -110,6 +120,33 @@ Open Claude Code in this folder. `CLAUDE.md` routes requests to the modes in `mo
   on the dashboard
 - `/tracker` — update statuses
 
+### Bulk apply (command line)
+
+```
+python -m backend.bulk run data/bulk/targets-<date>.json --windows 0 --keep-going
+```
+
+Prepares every job in a target list you froze beforehand: a tailored resume per job
+(`data/resumes/<job id>.pdf`, built from the cached job description) and every form answer, saved to
+the `bulk-<date>` batch on the Apply page, where you check each one and press Submit. Jobs of one
+company are prepared one after another because the tailor names its output after the company.
+`--windows N` (N > 0) also submits in N Chrome windows, under the same rules as the Submit button.
+Questions only you can answer are never guessed: those jobs show "needs you". `--guess` answers them
+from your profile instead (marked "made up from your profile" on the Apply page); it never fills in ID
+numbers, your birth date, file uploads or are-you-human questions. With Groq's free tier (8,000 tokens a
+minute) expect a few minutes per job; `--keep-going` waits out daily limits and continues.
+`python -m backend.bulk status <targets.json>` prints the tally.
+
+Groq's free tier also caps `qwen/qwen3.8-27b` at 1,000 output tokens a minute, too little for a resume
+rewrite. `openai/gpt-oss-120b` works with `--workers 1` and an explicit output cap: set `LLM_MODEL`,
+`LLM_EXTRA_BODY='{"reasoning_effort":"low","max_completion_tokens":3000}'` (form answers) and
+`TAILOR_LLM_EXTRA_BODY='{"reasoning_effort":"low","max_completion_tokens":5800}'` (the tailor, which needs
+room for the model's reasoning) in the shell before the command.
+
+`--claude` sends every LLM call (tailor, answers, guesses) through your signed-in `claude` CLI instead,
+with no API key and no Groq limits; `BULK_CLAUDE_MODEL=claude-opus-5-5` in the shell picks Opus
+(default Haiku 5.5). With `--keep-going` it waits 30 minutes after Claude's usage limit and continues.
+
 ## Data and privacy
 
 Everything stays in local files; there is no database:
@@ -120,6 +157,7 @@ Everything stays in local files; there is no database:
 | `cv.md` | your CV |
 | `data/pipeline.json` | tracked jobs |
 | `data/scan_results.json`, `data/jd/` | latest scan and cached job descriptions |
+| `data/remote_boards.json` | the remote job boards' descriptions and per-board result from the last scan |
 | `data/companies.json`, `data/registry_dead.json` | your company list from Find companies; boards that answered 404 (skipped for 30 days) |
 | `data/linkedin_jobs.json`, `data/linkedin-alerts/` | jobs imported from LinkedIn alerts (kept 30 days); the folder for alert `.eml` files |
 | `data/apply/*.json` | apply batches |
@@ -130,7 +168,16 @@ All of these are gitignored. The dashboard only listens on `127.0.0.1`, rejects 
 
 ## Limits
 
-- Only Greenhouse, Lever and Ashby boards are searched. Companies on Workday (blocked by a bot
+- Remote job boards: jobs from them can't be auto-prepared or sent by automatic apply; open the
+  board's page to apply. "Open to India" is the board's own location field, so a job can still turn out
+  to want another country; Remote OK jobs with no location are kept and labelled "location not
+  stated". Himalayas is searched without an API key, sharing one public allowance, so a scan may stop
+  it early ("HTTP 429", listed with the unreachable boards) and keep the jobs found so far. Remotive is
+  asked at most every 6 hours, as its terms request.
+- The Jobs page's Remote filter puts a company-board remote job under "Remote, India or anywhere" when
+  its location names India, APAC / Asia or worldwide, or no place at all. A plain "Remote" can still
+  mean remote within the company's own country.
+- Only Greenhouse, Lever and Ashby boards (plus the remote job boards above) are searched. Companies on Workday (blocked by a bot
   check from most machines), Darwinbox, Keka, Zoho Recruit, TurboHire or their own sites aren't.
   A measurement of Keka, Zoho Recruit and TurboHire tenants for 238 Indian companies found 12
   AI/ML jobs in all, so they aren't added yet. `portals/india-unverified.yml` keeps the
