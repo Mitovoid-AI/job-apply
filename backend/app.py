@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import apply, jd, jobs, llm, prepare, profile, runners, settings, tasks, window
+from . import apply, autoapply, jd, jobs, llm, prepare, profile, runners, score, settings, tasks, window
 
 
 def load_token() -> str:
@@ -79,8 +79,11 @@ def list_jobs():
 @app.get("/api/jobs/{job_id}")
 def job_detail(job_id: str):
     job = _job_or_404(job_id)
+    import shutil
     cached = jd.get(job_id) or jd.ensure(job) or {}  # fetch on first open if the scan missed it
     job["fit"] = jd.fit_for(job_id)
+    if not job.get("ai_grade") and job.get("source") != "linkedin" and cached.get("text") and shutil.which(settings.CLAUDE_BIN):
+        tasks.start("grade", job_id, lambda: score.ai_grade(job))  # AI grade on first open, in the background
     report = ((job.get("pipeline") or {}).get("evaluation") or {}).get("report")
     report_text = None
     if report:
@@ -145,6 +148,25 @@ def scan():
     return tasks.start("scan", "all", runners.scan)
 
 
+@app.post("/api/discover")
+def discover():
+    """Find companies (a few minutes), then scan them."""
+    return tasks.start("discover", "all", runners.discover)
+
+
+class AlertText(BaseModel):
+    text: str
+
+
+@app.post("/api/linkedin/import")
+def linkedin_import(body: AlertText):
+    """Add the jobs in a pasted LinkedIn job-alert email. LinkedIn itself isn't contacted."""
+    from . import linkedin
+    if len(body.text) > 3_000_000:
+        raise HTTPException(400, "That's too long for one alert email")
+    return linkedin.import_text(body.text)
+
+
 @app.post("/api/jobs/{job_id}/track")
 def track(job_id: str):
     job = _job_or_404(job_id)
@@ -164,6 +186,13 @@ def evaluate(job_id: str):
     return tasks.start("evaluate", job_id, lambda: runners.evaluate(job))
 
 
+@app.post("/api/jobs/{job_id}/grade")
+def grade(job_id: str):
+    """AI grade (A-F, 0-100, gaps) with Claude (score.GRADE_MODEL)."""
+    job = _job_or_404(job_id)
+    return tasks.start("grade", job_id, lambda: score.ai_grade(job))
+
+
 @app.post("/api/jobs/{job_id}/prepare")
 def prepare_one(job_id: str):
     job = _job_or_404(job_id)
@@ -172,15 +201,71 @@ def prepare_one(job_id: str):
 
 @app.post("/api/apply/batches/{name}/jobs/{n}/open")
 def open_window(name: str, n: int):
-    """Open the filled form in a Chrome window on this machine. The user presses Submit."""
-    if window.state().get("status") in ("opening", "filling", "waiting"):
+    """Open the filled form in a Chrome window on this machine. The user presses Submit themselves."""
+    if window._lock.locked():
         raise HTTPException(409, "A form window is already open. Finish or close it first.")
     return tasks.start("window", f"{name}:{n}", lambda: window.run(name, n))
+
+
+@app.post("/api/apply/batches/{name}/jobs/{n}/submit")
+def submit_from_dashboard(name: str, n: int):
+    """The user clicked Submit for this one job and confirmed: open the filled form and press the site's
+    Submit button when no required field is empty and no CAPTCHA shows; otherwise hand the window over."""
+    if window._lock.locked():
+        raise HTTPException(409, "A form window is already open. Finish or close it first.")
+    try:
+        b = apply.get_batch(name)
+    except ValueError:
+        raise HTTPException(400, "Bad batch name")
+    job = next((j for j in (b or {}).get("jobs", []) if j.get("n") == n), None)
+    if not job:
+        raise HTTPException(404, "Job not found in batch")
+    s = apply._job_summary(job)
+    if s["needs"] or s["drafts_pending"]:
+        raise HTTPException(400, f"Not ready: {s['needs']} answers missing, {s['drafts_pending']} AI drafts not approved")
+    return tasks.start("window", f"{name}:{n}", lambda: window.run(name, n, submit=True))
 
 
 @app.get("/api/apply/window")
 def window_state():
     return window.state()
+
+
+class AutoApply(BaseModel):
+    job_ids: list[str]
+
+
+@app.get("/api/autoapply")
+def autoapply_state():
+    return autoapply.state()
+
+
+@app.post("/api/autoapply")
+def autoapply_start(body: AutoApply):
+    """You ticked these jobs and pressed Apply: prepare and submit them in a hidden browser."""
+    try:
+        return autoapply.start(body.job_ids)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/autoapply/stop")
+def autoapply_stop():
+    return autoapply.stop()
+
+
+class EmailCode(BaseModel):
+    job_id: str
+    code: str
+
+
+@app.post("/api/autoapply/code")
+def autoapply_code(body: EmailCode):
+    """The code the site emailed you, typed by you: the waiting form is finished with it."""
+    try:
+        return autoapply.give_code(body.job_id, body.code)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/apply/batches/{name}/jobs/{n}/submitted")
@@ -227,9 +312,11 @@ def put_profile(body: ProfileUpdate):
     if not settings.PROFILE.exists():
         raise HTTPException(400, "config/profile.yml doesn't exist yet: copy config/profile.example.yml")
     try:
-        return profile.update_profile(body.answers, body.candidate, body.salary)
+        saved = profile.update_profile(body.answers, body.candidate, body.salary)
     except (TypeError, ValueError) as e:
         raise HTTPException(400, f"Invalid value: {e}")
+    # The Profile page starts Find companies when this says the roles or locations changed.
+    return {**saved, "company_list_stale": runners.discovery_stale()}
 
 
 class BatchJobPatch(BaseModel):

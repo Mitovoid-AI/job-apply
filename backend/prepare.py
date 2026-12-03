@@ -24,8 +24,10 @@ def eligible(job: dict, prepared: set[str]) -> bool:
             and status in (None, "to_apply") and job["id"] not in prepared)
 
 
-def prepare_job(job: dict, evaluate: bool | None = None) -> dict:
-    """Resume, form answers and (optionally) a grade for one job. Returns a short summary."""
+def prepare_job(job: dict, evaluate: bool | None = None, batch: str | None = None) -> dict:
+    """Resume, form answers and (optionally) a grade for one job, saved to `batch` (default: today's
+    auto batch). Returns a short summary."""
+    name = batch or _batch_name()
     if job.get("source") not in reader.ATS:
         raise RuntimeError("Only Greenhouse, Lever and Ashby forms can be prepared")
     entry = runners._ensure_tracked(job)
@@ -48,7 +50,7 @@ def prepare_job(job: dict, evaluate: bool | None = None) -> dict:
     entry = next((p for p in jobs.load_pipeline() if p.get("id") == entry.get("id")), entry)
 
     blockers = ["CAPTCHA on the page: solve it if it appears when you press Submit"] if form["captcha"] else []
-    n = apply.add_job(_batch_name(), {
+    n = apply.add_job(name, {
         "job_id": job["id"], "pipeline_id": entry.get("id"), "company": job["company"], "role": job["title"],
         "url": job["url"], "source": job["source"], "apply_url": form["apply_url"], "grade": entry.get("grade"),
         "fit": job.get("fit"), "resume_pdf": resume_pdf, "ready": False, "blockers": blockers,
@@ -56,18 +58,23 @@ def prepare_job(job: dict, evaluate: bool | None = None) -> dict:
         "prepared_at": datetime.now().isoformat(timespec="seconds"),
         "grade_error": (graded or {}).get("error"),
     })
-    return {"batch": _batch_name(), "n": n, "company": job["company"], "role": job["title"],
+    return {"batch": name, "n": n, "company": job["company"], "role": job["title"],
             "needs": ans["needs"], "drafts": ans["drafts"], "grade": entry.get("grade")}
 
 
 def prepare_new() -> dict:
-    """Prepare every eligible job from the latest scan, one at a time."""
+    """Prepare up to AUTO_PREPARE_MAX eligible jobs from the latest scan, one at a time: your roles
+    before adjacent ones, fits before stretch, newest first."""
     prepared = apply.prepared_job_ids()
     todo = [j for j in jobs.list_jobs() if eligible(j, prepared)]
+    todo.sort(key=lambda j: j.get("posted_at") or "", reverse=True)
+    todo.sort(key=lambda j: (j.get("match") == "adjacent", (j.get("fit") or {}).get("level") != "fits"))
+    waiting = max(0, len(todo) - settings.AUTO_PREPARE_MAX)
+    todo = todo[:settings.AUTO_PREPARE_MAX]
     done, failed = [], []
     for job in todo:
         try:
             done.append(prepare_job(job))
         except Exception as e:
             failed.append({"company": job["company"], "role": job["title"], "error": str(e)[:200]})
-    return {"prepared": done, "failed": failed, "total": len(todo)}
+    return {"prepared": done, "failed": failed, "total": len(todo), "waiting": waiting}

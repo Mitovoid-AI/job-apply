@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
-import { AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MonitorUp, Send, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, FileText, Loader2, MonitorUp, Send, ShieldCheck, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -14,8 +17,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { AppShell } from '@/components/app-shell'
 import { CompanyAvatar, FitBadge, GradeBadge } from '@/components/badges'
 import { useTasks } from '@/components/tasks'
-import { api, patch, pdfUrl } from '@/lib/api'
-import type { Batch, BatchField, BatchJob, BatchSummary, WindowState } from '@/lib/types'
+import { api, patch, pdfUrl, post } from '@/lib/api'
+import type {
+  AutoApplyItem, AutoApplyRun, AutoApplyState, Batch, BatchField, BatchJob, BatchSummary, WindowState,
+} from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const SOURCE_STYLE: Record<BatchField['source'], string> = {
@@ -113,6 +118,8 @@ function WindowBanner() {
     opening: `Opening ${who} in a Chrome window…`,
     filling: `Filling the form for ${who}…`,
     waiting: `Your turn: check the Chrome window for ${who} and press Submit there.`,
+    submitting: `Submitting ${who}: Submit was pressed, waiting for the confirmation page…`,
+    needs_you: `${who}: not submitted yet. ${data.reason ?? ''} The Chrome window is waiting for you.`,
     submitted: `${who}: submitted. It's marked Applied in your pipeline.`,
     closed: `${who}: the window was closed. Nothing was submitted.`,
     timeout: `${who}: the window timed out. Nothing was submitted.`,
@@ -120,13 +127,15 @@ function WindowBanner() {
   const left = [...(data.missing ?? []), ...(data.problems ?? []).map(p => p.label)]
   return (
     <div className={cn('rounded-md border p-3 text-sm',
-      data.status === 'submitted' ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-sky-500/30 bg-sky-500/10')}>
+      data.status === 'submitted' ? 'border-emerald-500/40 bg-emerald-500/10'
+        : data.status === 'needs_you' ? 'border-amber-500/40 bg-amber-500/10' : 'border-sky-500/30 bg-sky-500/10')}>
       <div className="flex items-center gap-2">
-        {['opening', 'filling'].includes(data.status) && <Loader2 className="size-4 animate-spin" />}
+        {['opening', 'filling', 'submitting'].includes(data.status) && <Loader2 className="size-4 animate-spin" />}
+        {data.status === 'needs_you' && <AlertTriangle className="size-4 shrink-0 text-amber-600" />}
         {data.status === 'submitted' && <Check className="size-4 text-emerald-600" />}
         <span>{text[data.status]}</span>
       </div>
-      {data.status === 'waiting' && left.length > 0 && (
+      {(data.status === 'waiting' || data.status === 'needs_you') && left.length > 0 && (
         <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
           Fill these in the window yourself: {[...new Set(left)].join(' · ')}
         </p>
@@ -140,6 +149,50 @@ function WindowBanner() {
         </div>
       )}
     </div>
+  )
+}
+
+// Submit from the dashboard: one job per click, after a confirmation. The window fills the form and
+// presses the site's Submit only if nothing's empty and no CAPTCHA shows; otherwise it waits for you.
+function SubmitButton({ batch, job, blockedReason }: { batch: string; job: BatchJob; blockedReason: string | null }) {
+  const { start, isRunning } = useTasks()
+  const [open, setOpen] = useState(false)
+  const busy = isRunning('window')
+  return (
+    <>
+      <Button variant="default" disabled={!!blockedReason || busy} onClick={() => setOpen(true)}
+        title={blockedReason ? `Not ready: ${blockedReason}` : 'Fill the form and press its Submit button for you'}>
+        <Send /> Submit
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Submit your application to {job.company}?</DialogTitle>
+            <DialogDescription>
+              {job.role}. A Chrome window opens on this laptop, fills every answer shown on this page, attaches
+              {job.resume_pdf ? ' your tailored resume' : ' your resume'} and presses the site's Submit button. If a
+              required field is empty, a CAPTCHA shows up or the site reports an error, it stops and leaves the window
+              for you. This can't be undone once the site accepts it.
+            </DialogDescription>
+          </DialogHeader>
+          {!!job.consent?.length && (
+            <p className="flex items-start gap-2 rounded-md border p-2 text-xs text-muted-foreground">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0" />
+              <span>By submitting you agree to: {job.consent.join(' · ')}</span>
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={() => {
+              setOpen(false)
+              start(`/apply/batches/${batch}/jobs/${job.n}/submit`, `Submitting to ${job.company}`)
+            }}>
+              <Send /> Submit application
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 
@@ -209,13 +262,14 @@ function JobBlock({ batch, job }: { batch: string; job: BatchJob }) {
         )}
         {!done && (
           <div className="flex flex-wrap items-center gap-3 border-t pt-3">
-            <Button onClick={() => !opening && start(`/apply/batches/${batch}/jobs/${job.n}/open`, `Form for ${job.company}`)}>
+            <SubmitButton batch={batch} job={job} blockedReason={blockedReason} />
+            <Button variant="outline" onClick={() => !opening && start(`/apply/batches/${batch}/jobs/${job.n}/open`, `Form for ${job.company}`)}>
               {opening ? <Loader2 className="animate-spin" /> : <MonitorUp />}
               {opening ? 'Form window open…' : 'Open filled form'}
             </Button>
             <span className="text-xs text-muted-foreground">
-              Opens Chrome on this laptop with every answer filled and your resume attached. Check it, then press
-              Submit there.{job.summary.needs ? ` ${job.summary.needs} answer${job.summary.needs === 1 ? '' : 's'} left for you to fill in.` : ''}
+              Submit fills the form and presses its Submit button for you. Open filled form fills it and lets you
+              press Submit yourself.{job.summary.needs ? ` ${job.summary.needs} answer${job.summary.needs === 1 ? '' : 's'} left for you to fill in.` : ''}
             </span>
           </div>
         )}
@@ -232,6 +286,137 @@ function JobBlock({ batch, job }: { batch: string; job: BatchJob }) {
             {blockedReason && <span className="text-xs text-amber-700 dark:text-amber-400">{blockedReason}</span>}
           </div>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+// ── Automatic apply (jobs ticked on the Jobs page, submitted in a hidden browser) ──
+const RUN_LABEL: Record<AutoApplyState, string> = {
+  queued: 'Waiting', preparing: 'Preparing', ready: 'Ready to submit', filling: 'Filling the form',
+  submitting: 'Submitting', code_needed: 'Email code needed', applied: 'Applied', needs_you: 'Needs you',
+  unconfirmed: 'Unconfirmed', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped', interrupted: 'Interrupted',
+}
+const RUN_TONE: Partial<Record<AutoApplyState, string>> = {
+  applied: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400',
+  code_needed: 'bg-sky-500/15 text-sky-700 dark:text-sky-400',
+  needs_you: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+  unconfirmed: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+  failed: 'bg-rose-500/12 text-rose-700 dark:text-rose-400',
+}
+const WORKING: AutoApplyState[] = ['queued', 'preparing', 'ready', 'filling', 'submitting']
+const RUN_ORDER: AutoApplyState[] = ['code_needed', 'needs_you', 'submitting', 'filling', 'ready', 'preparing', 'queued',
+  'unconfirmed', 'failed', 'applied', 'skipped', 'stopped', 'interrupted']
+const CAN_OPEN: AutoApplyState[] = ['needs_you', 'failed', 'stopped', 'interrupted']
+
+function CodeBox({ item }: { item: AutoApplyItem }) {
+  const qc = useQueryClient()
+  const [code, setCode] = useState('')
+  const send = useMutation({
+    mutationFn: () => post<AutoApplyRun>('/autoapply/code', { job_id: item.job_id, code }),
+    onSuccess: run => {
+      qc.setQueryData(['autoapply'], run)
+      setCode('')
+    },
+    onError: e => toast.error((e as Error).message),
+  })
+  return (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); if (code.trim()) send.mutate() }}>
+      <Input value={code} onChange={e => setCode(e.target.value)} placeholder="Code from the email" autoComplete="off"
+        aria-label={`Email code for ${item.company}`} className="h-8 w-44 font-mono" />
+      <Button size="sm" type="submit" disabled={!code.trim() || send.isPending}><Send /> Send code</Button>
+      <span className="text-xs text-muted-foreground">
+        Sent to {item.code_hint ?? 'your email'}{item.code_expires ? ` · the form waits until ${item.code_expires.slice(11, 16)}` : ''}
+      </span>
+    </form>
+  )
+}
+
+function AutoApplyPanel({ onOpenBatch }: { onOpenBatch: (batch: string) => void }) {
+  const qc = useQueryClient()
+  const { start, isRunning } = useTasks()
+  const { data: run } = useQuery({
+    queryKey: ['autoapply'],
+    queryFn: () => api<AutoApplyRun>('/autoapply'),
+    refetchInterval: q => (['running', 'stopping'].includes(q.state.data?.status ?? '') ? 2000 : false),
+  })
+  const stop = useMutation({
+    mutationFn: () => post<AutoApplyRun>('/autoapply/stop'),
+    onSuccess: r => qc.setQueryData(['autoapply'], r),
+    onError: e => toast.error((e as Error).message),
+  })
+  const last = useRef(run?.status)
+  useEffect(() => {  // a finished run changes batches, the tracker and job statuses
+    if (last.current && last.current !== run?.status && run?.status === 'done') qc.invalidateQueries()
+    last.current = run?.status
+  }, [run?.status, qc])
+  if (!run || !run.jobs?.length) return null
+
+  const c = run.counts ?? {}
+  const total = run.jobs.length
+  const working = WORKING.reduce((n, s) => n + (c[s] ?? 0), 0)
+  const status = {
+    running: `Applying in a hidden browser: ${c.applied ?? 0} of ${total} applied so far.`,
+    stopping: 'Stopping: the job in progress finishes, forms waiting for a code keep waiting.',
+    done: `Finished${run.finished_at ? ` at ${run.finished_at.slice(11, 16)}` : ''}: ${c.applied ?? 0} of ${total} applied.`,
+    interrupted: 'The dashboard stopped during this run. Tick the jobs again to retry them.',
+    idle: '',
+  }[run.status]
+  const rows = [...run.jobs].sort((a, b) => RUN_ORDER.indexOf(a.state) - RUN_ORDER.indexOf(b.state))
+
+  return (
+    <Card className="mb-4">
+      <CardHeader className="flex flex-row flex-wrap items-center gap-3 space-y-0">
+        <div className="min-w-0 flex-1">
+          <CardTitle className="text-base">Automatic apply</CardTitle>
+          <p className="text-sm text-muted-foreground">{status}</p>
+        </div>
+        {run.status === 'running' && (
+          <Button size="sm" variant="outline" onClick={() => stop.mutate()} disabled={stop.isPending}>
+            <Square /> Stop
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          {!!c.code_needed && <Badge variant="secondary" className={RUN_TONE.code_needed}>{c.code_needed} need an email code</Badge>}
+          {!!c.needs_you && <Badge variant="secondary" className={RUN_TONE.needs_you}>{c.needs_you} need you</Badge>}
+          {!!working && <Badge variant="secondary">{working} in progress</Badge>}
+          {!!c.applied && <Badge variant="secondary" className={RUN_TONE.applied}>{c.applied} applied</Badge>}
+          {!!c.unconfirmed && <Badge variant="secondary" className={RUN_TONE.unconfirmed}>{c.unconfirmed} unconfirmed</Badge>}
+          {!!c.failed && <Badge variant="secondary" className={RUN_TONE.failed}>{c.failed} failed</Badge>}
+          {!!c.skipped && <Badge variant="secondary">{c.skipped} skipped</Badge>}
+        </div>
+        <div className="divide-y">
+          {rows.map(it => (
+            <div key={it.job_id} className="space-y-1.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <CompanyAvatar name={it.company} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{it.title}</div>
+                  <div className="truncate text-xs text-muted-foreground">{it.company}</div>
+                </div>
+                <Badge variant="secondary" className={cn('font-normal', RUN_TONE[it.state])}>
+                  {WORKING.includes(it.state) && <Loader2 className="animate-spin" />}
+                  {RUN_LABEL[it.state]}
+                </Badge>
+              </div>
+              {it.state === 'applied' && it.proof
+                ? <p className="pl-10 text-xs text-emerald-700 dark:text-emerald-400">Confirmed by the site: “{it.proof}”</p>
+                : it.reason && <p className="pl-10 text-xs text-muted-foreground">{it.reason}</p>}
+              {it.state === 'code_needed' && <div className="pl-10"><CodeBox item={it} /></div>}
+              {CAN_OPEN.includes(it.state) && it.batch && it.n != null && (
+                <div className="flex flex-wrap gap-2 pl-10">
+                  <Button size="sm" variant="outline" disabled={isRunning('window')}
+                    onClick={() => start(`/apply/batches/${it.batch}/jobs/${it.n}/open`, `Form for ${it.company}`)}>
+                    <MonitorUp /> Open filled form
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => onOpenBatch(it.batch!)}>Edit answers</Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       </CardContent>
     </Card>
   )
@@ -258,6 +443,7 @@ export default function ApplyPage() {
 
   return (
     <AppShell title="Apply">
+      <AutoApplyPanel onOpenBatch={b => setParams({ batch: b })} />
       {!isLoading && batches.length === 0 ? (
         <div className="mx-auto flex max-w-md flex-col items-center gap-3 py-16 text-center">
           <Send className="size-8 text-muted-foreground" />

@@ -65,6 +65,52 @@ export interface Job {
   match?: 'core' | 'adjacent' | null
   fit: Fit | null
   pipeline: PipelineEntry | null
+  match_score?: MatchScore | null
+  ai_grade?: AiGrade | null
+}
+
+// Quick 0-100 score for every job: skills shared with your CV, title, experience, location.
+export interface MatchScore {
+  score: number
+  skills: string[]
+  gaps: string[]
+}
+
+// AI grade (the LLM from .env) for the best-scored jobs and every job you open.
+export interface AiGrade {
+  grade: string
+  score: number | null
+  summary: string
+  gaps: string[]
+  at: string
+}
+
+export type AutoApplyState =
+  | 'queued' | 'preparing' | 'ready' | 'filling' | 'submitting' | 'code_needed'
+  | 'applied' | 'needs_you' | 'unconfirmed' | 'failed' | 'skipped' | 'stopped' | 'interrupted'
+
+export interface AutoApplyItem {
+  job_id: string
+  company: string
+  title: string
+  url: string
+  state: AutoApplyState
+  reason: string | null
+  batch: string | null
+  n: number | null
+  proof: string | null
+  code_hint: string | null
+  code_expires: string | null
+  updated_at: string
+}
+
+export interface AutoApplyRun {
+  id?: string
+  status: 'idle' | 'running' | 'stopping' | 'done' | 'interrupted'
+  started_at?: string
+  finished_at?: string | null
+  jobs: AutoApplyItem[]
+  counts: Partial<Record<AutoApplyState, number>>
 }
 
 export interface JobDetail extends Job {
@@ -83,11 +129,12 @@ export interface Overview {
   }
   funnel: { stage: string; value: number }[]
   needs_action: { kind: string; job_id: string | null; text: string }[]
+  companies?: { at: string | null; companies: number; boards_checked: number; stale: string | null } | null
 }
 
 export interface Task {
   id: string
-  kind: 'scan' | 'resume' | 'evaluate' | 'prepare' | 'window'
+  kind: 'scan' | 'discover' | 'resume' | 'evaluate' | 'prepare' | 'window' | 'grade'
   key: string
   status: 'running' | 'done' | 'error'
   started_at: string
@@ -103,6 +150,7 @@ export interface Profile {
   salary: { min: number | null; max: number | null; walk_away: number | null }
   missing: string[]
   optional: string[]
+  company_list_stale?: string | null  // only in the save response
 }
 
 export interface BatchField {
@@ -171,7 +219,8 @@ export interface Health {
 }
 
 export interface WindowState {
-  status: 'idle' | 'opening' | 'filling' | 'waiting' | 'submitted' | 'closed' | 'timeout'
+  status: 'idle' | 'opening' | 'filling' | 'waiting' | 'submitting' | 'needs_you' | 'submitted' | 'closed' | 'timeout'
+  reason?: string | null  // needs_you: why the Submit button handed the window back
   batch?: string
   n?: number
   company?: string

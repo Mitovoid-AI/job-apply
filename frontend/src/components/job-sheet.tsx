@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
-import { CompanyAvatar, FitBadge, GradeBadge, StatusBadge } from '@/components/badges'
+import { CompanyAvatar, FitBadge, GradeBadge, MatchBadge, StatusBadge } from '@/components/badges'
 import { useTasks } from '@/components/tasks'
 import { api, patch, pdfUrl, post } from '@/lib/api'
 import { STATUSES, STATUS_LABEL, ago } from '@/lib/format'
@@ -42,6 +42,8 @@ export function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: ()
     queryKey: ['job', jobId],
     queryFn: () => api<JobDetail>(`/jobs/${jobId}`),
     enabled: !!jobId,
+    // Opening a job starts its AI grade in the background: look again until it's there (about 1 min).
+    refetchInterval: q => (q.state.data && !q.state.data.ai_grade && q.state.dataUpdateCount < 12 ? 5000 : false),
   })
 
   const track = useMutation({
@@ -59,6 +61,7 @@ export function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: ()
 
   const p = job?.pipeline
   const evaluating = !!jobId && isRunning('evaluate', jobId)
+  const grading = !!jobId && isRunning('grade', jobId)
   const building = !!jobId && isRunning('resume', jobId)
   const preparing = !!jobId && (isRunning('prepare', jobId) || isRunning('prepare', 'auto'))
   const canPrepare = ['greenhouse', 'lever', 'ashby'].includes(job?.source ?? '')
@@ -126,6 +129,31 @@ export function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: ()
             <Separator />
 
             <div className="space-y-6 py-4">
+              <Section title="Match">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <MatchBadge match={job.match_score} ai={job.ai_grade} />
+                    {!job.ai_grade && (
+                      <Button variant="link" size="sm" className="h-auto px-0" disabled={grading}
+                        onClick={() => start(`/jobs/${job.id}/grade`, `AI grade of ${job.company}`)}>
+                        {grading ? 'AI grading…' : 'Grade with AI'}
+                      </Button>
+                    )}
+                  </div>
+                  {job.ai_grade?.summary && <p className="text-sm">{job.ai_grade.summary}</p>}
+                  {!!job.match_score?.skills.length && (
+                    <p className="text-xs text-muted-foreground">Shared skills: {job.match_score.skills.join(', ')}</p>
+                  )}
+                  {!!(job.ai_grade?.gaps.length || job.match_score?.gaps.length) && (
+                    <div className="flex flex-wrap gap-1">
+                      {(job.ai_grade?.gaps.length ? job.ai_grade.gaps : job.match_score!.gaps).map(g => (
+                        <Badge key={g} variant="outline" className="font-normal">Gap: {g}</Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Section>
+
               {job.fit?.quote && (
                 <Section title="Experience asked">
                   <p className="text-sm text-muted-foreground">“…{job.fit.quote}…”</p>
