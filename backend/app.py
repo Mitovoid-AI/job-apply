@@ -79,9 +79,10 @@ def list_jobs():
 @app.get("/api/jobs/{job_id}")
 def job_detail(job_id: str):
     job = _job_or_404(job_id)
+    import shutil
     cached = jd.get(job_id) or jd.ensure(job) or {}  # fetch on first open if the scan missed it
     job["fit"] = jd.fit_for(job_id)
-    if not job.get("ai_grade") and job.get("source") != "linkedin" and cached.get("text") and llm.available():
+    if not job.get("ai_grade") and job.get("source") != "linkedin" and cached.get("text") and shutil.which(settings.CLAUDE_BIN):
         tasks.start("grade", job_id, lambda: score.ai_grade(job))  # AI grade on first open, in the background
     report = ((job.get("pipeline") or {}).get("evaluation") or {}).get("report")
     report_text = None
@@ -187,7 +188,7 @@ def evaluate(job_id: str):
 
 @app.post("/api/jobs/{job_id}/grade")
 def grade(job_id: str):
-    """AI grade (A-F, 0-100, gaps) with the LLM from .env."""
+    """AI grade (A-F, 0-100, gaps) with Claude (score.GRADE_MODEL)."""
     job = _job_or_404(job_id)
     return tasks.start("grade", job_id, lambda: score.ai_grade(job))
 

@@ -90,12 +90,13 @@ def _ensure_tracked(job: dict) -> dict:
     return entry
 
 
-def resume(job: dict) -> dict:
-    if job.get("source") == "linkedin":  # the tailor would open the LinkedIn page
+def resume(job: dict, jd_file: Path | None = None) -> dict:
+    """jd_file: the job description as a text file (the tailor then skips fetching the job page)."""
+    if job.get("source") == "linkedin" and not jd_file:  # the tailor would open the LinkedIn page
         raise RuntimeError(_LINKEDIN_ONLY)
     if not settings.TAILOR_DIR or not (settings.TAILOR_DIR / "tailor.py").exists():
         raise RuntimeError("TAILOR_DIR in .env doesn't point to the resume tailor repo (tailor.py not found)")
-    cmd = [settings.TAILOR_PYTHON, "tailor.py", "--jd", job["url"], "--company", job["company"], "--json"]
+    cmd = [settings.TAILOR_PYTHON, "tailor.py", "--jd", str(jd_file or job["url"]), "--company", job["company"], "--json"]
     r = _run(cmd, settings.TAILOR_DIR, timeout=600)
     try:
         out = json.loads(r.stdout)  # --json prints only the result JSON on stdout

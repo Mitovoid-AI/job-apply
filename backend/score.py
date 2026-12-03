@@ -5,9 +5,10 @@ profile. Skills both mention (40%), the title against your target roles (25%), t
 against yours (25%) and the location (10%). Kept in data/scores.json and redone only for a job
 whose description, or your CV / profile, changed.
 
-AI grade: the LLM from .env reads the description against cv.md and gives A-F, 0-100, a one-line
-summary and the gaps. Kept in data/ai_grades.json. The dashboard grades a job when you open it, and
-up to AI_GRADES_PER_DAY of the best-scored ungraded jobs once a day (the free LLM tier is limited).
+AI grade: Claude (GRADE_MODEL, through the signed-in Claude Code CLI, see claude_bridge.py) reads the
+description against cv.md and gives A-F, 0-100, a one-line summary and the gaps. Kept in
+data/ai_grades.json. The dashboard grades a job when you open it, and once a day every ungraded job,
+best-scored first (AI_GRADES_PER_DAY caps it; None = all), until Claude's usage limit stops it.
 """
 
 import hashlib
@@ -21,7 +22,9 @@ from . import settings, store
 
 SCORES = settings.DATA / "scores.json"
 AI_GRADES = settings.DATA / "ai_grades.json"
-AI_GRADES_PER_DAY = 200
+AI_GRADES_PER_DAY = None  # no cap: every ungraded job
+GRADE_MODEL = "claude-opus-5-5"
+GRADE_WORKERS = 4  # grades at once (claude_bridge allows 6 calls at a time)
 VERSION = 4  # bump when the scoring changes: every job is scored again
 
 # name -> words or phrases, matched as whole words in the lower-cased CV and job description. Plain
@@ -194,19 +197,22 @@ def ai_grades() -> dict:
 
 
 def ai_grade(job: dict) -> dict:
-    """Grade one job with the LLM and save it."""
-    from . import jd, llm
-    if not llm.available():
-        raise RuntimeError("No LLM key set (LLM_API_KEY in .env): can't grade with AI")
+    """Grade one job with Claude and save it. Raises claude_bridge.Stop when Claude can't answer until the
+    user acts (not signed in, usage limit)."""
+    from . import claude_bridge, jd
     text = (jd.ensure(job) or {}).get("text") or ""
     if len(text) < 200:
         raise RuntimeError("No job description for this posting, so it can't be graded")
     prof = store.read_yaml(settings.PROFILE) or {}
     cand = prof.get("candidate") or {}
     cv = settings.CV.read_text(encoding="utf-8") if settings.CV.exists() else ""
-    data = llm.ask_json(_PROMPT.format(cv=cv[:5000], exp=cand.get("experience_years"), roles=cand.get("target_roles"),
-                                       locations=cand.get("locations"), title=job.get("title"), company=job.get("company"),
-                                       location=job.get("location") or "not stated", jd=text[:7000]))
+    prompt = _PROMPT.format(cv=cv[:5000], exp=cand.get("experience_years"), roles=cand.get("target_roles"),
+                            locations=cand.get("locations"), title=job.get("title"), company=job.get("company"),
+                            location=job.get("location") or "not stated", jd=text[:7000])
+    m = re.search(r"\{.*\}", claude_bridge.complete([{"role": "user", "content": prompt}], model=GRADE_MODEL), re.S)
+    if not m:
+        raise RuntimeError("Claude's reply had no JSON object")
+    data = json.loads(m.group(0))
     grade = str(data.get("grade") or "").strip().upper()[:1]
     if grade not in "ABCDF" or not grade:
         raise RuntimeError("The AI reply had no grade")
@@ -220,35 +226,38 @@ def ai_grade(job: dict) -> dict:
     return out
 
 
-_LIMIT = re.compile(r"per day|\bTPD\b|\bRPD\b|quota|insufficient.?credit", re.I)
-_MINUTE = re.compile(r"per minute|\bTPM\b|\bRPM\b|rate.?limit|\b429\b", re.I)
-
-
-def grade_top(n: int = AI_GRADES_PER_DAY) -> dict:
-    """AI-grade up to n of the best-scored jobs that have no AI grade yet. Stops at the LLM's daily limit."""
-    from . import jobs
+def grade_top(n: int | None = AI_GRADES_PER_DAY) -> dict:
+    """AI-grade up to n (None = all) of the best-scored jobs that have no AI grade yet, GRADE_WORKERS at a
+    time. Stops at Claude's usage limit or a lost sign-in; the next daily run carries on."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import claude_bridge, jobs
     graded = ai_grades()
     rows = [j for j in jobs.list_jobs() if j["in_scan"] and j["id"] not in graded and j.get("source") != "linkedin"
             and (j.get("pipeline") or {}).get("status") in (None, "to_apply")]
     rows.sort(key=lambda j: (j.get("match_score") or {}).get("score", 0), reverse=True)
-    done, failed = 0, 0
-    for job in rows[:n]:
-        for attempt in range(3):
+    out, lock, stop = {"graded": 0, "failed": 0, "stopped": None}, threading.Lock(), threading.Event()
+
+    def one(job: dict) -> None:
+        for attempt in range(2):  # one retry: Claude sometimes gives no answer
+            if stop.is_set():
+                return
             try:
                 ai_grade(job)
-                done += 1
-                break
-            except Exception as e:  # noqa: BLE001
-                msg = str(e)
-                if _LIMIT.search(msg) and not _MINUTE.search(msg):
-                    return {"graded": done, "failed": failed, "stopped": "LLM daily limit reached"}
-                if _MINUTE.search(msg) and attempt < 2:
-                    time.sleep(65)
-                    continue
-                failed += 1
-                break
-        time.sleep(2)
-    return {"graded": done, "failed": failed, "stopped": None}
+                with lock:
+                    out["graded"] += 1
+                return
+            except claude_bridge.Stop as e:
+                out["stopped"] = str(e)
+                stop.set()
+                return
+            except Exception:  # noqa: BLE001 - no description, a reply without a grade, a timeout
+                if attempt:
+                    with lock:
+                        out["failed"] += 1
+
+    with ThreadPoolExecutor(GRADE_WORKERS) as pool:
+        list(pool.map(one, rows[:n]))
+    return out
 
 
 def daily_grader() -> None:
