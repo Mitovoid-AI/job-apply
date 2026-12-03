@@ -34,6 +34,24 @@ def is_bot_check(field: dict) -> bool:
     return bool(BOT_CHECK.search(" ".join([field.get("label") or "", *(field.get("options") or [])])))
 
 
+# Greenhouse's "Employment" block (company-name-0, title-0, start-date-month-0 ... current-role-0_1) is the
+# candidate's current job, not the hiring company and not the education dates its labels look like.
+_EMPLOYMENT_KEY = re.compile(r"^(company-name|title|start-date-month|start-date-year|end-date-month|end-date-year|current-role)-0(?:_1)?$")
+
+
+def employment_value(field: dict, a: dict) -> tuple[str | None, str] | None:
+    """(value, note) for a field of that block (value None = the profile lacks it), else None."""
+    m = _EMPLOYMENT_KEY.match(field.get("key") or "")
+    if not m:
+        return None
+    from datetime import datetime
+    now = datetime.now()  # end date: hidden once "current role" is ticked; this month if it still shows
+    v = {"company-name": a.get("current_company"), "title": a.get("current_title"),
+         "start-date-month": a.get("current_job_start_month"), "start-date-year": a.get("current_job_start_year"),
+         "end-date-month": now.strftime("%B"), "end-date-year": str(now.year), "current-role": "yes"}[m.group(1)]
+    return (str(v) if v not in (None, "") else None), "current job (employment section)"
+
+
 _INDIA = re.compile(r"\bindia\b|bengaluru|bangalore|hyderabad|pune|mumbai|gurgaon|gurugram|noida|delhi|chennai|"
                     r"kolkata|ahmedabad|jaipur|kochi|chandigarh", re.I)
 _ABROAD = re.compile(r"united states|america|united kingdom|britain|england|\beurope|\beu\b|canada|australia|"
@@ -354,6 +372,14 @@ def answer_fields(fields: list[dict], job: dict, jd_text: str, resume_pdf: str |
             ftype = "radio_like"
         if is_bot_check(f):
             f.update(source="need", note="are-you-human / anti-bot question: answer it yourself")
+            out.append(f)
+            continue
+        emp = employment_value(f, a)
+        if emp is not None:
+            value, note = emp
+            if value and f.get("options"):
+                value = best_option(value, f["options"])
+            f.update(value=value, source="profile" if value else ("need" if f["required"] else "empty"), note=note)
             out.append(f)
             continue
         if ftype == "checkbox":
