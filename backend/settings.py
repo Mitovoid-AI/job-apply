@@ -33,6 +33,7 @@ SCAN_RESULTS = DATA / "scan_results.json"
 COMPANIES = DATA / "companies.json"  # written by Find companies (scan.mjs --discover)
 LINKEDIN_JOBS = DATA / "linkedin_jobs.json"  # jobs imported from LinkedIn job-alert emails
 LINKEDIN_INBOX = DATA / "linkedin-alerts"  # drop alert .eml files here; each scan imports them
+REMOTE_BOARDS = DATA / "remote_boards.json"  # remote job boards' descriptions, saved by each scan
 TOKEN_FILE = DATA / ".dashboard-token"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 

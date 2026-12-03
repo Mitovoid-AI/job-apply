@@ -104,3 +104,45 @@ export function makeMatcher({ roles, expYears, anywhere, aiProfile }) {
   }
   return { matches, roleMatch };
 }
+
+// ── Duplicate listings ───────────────────────────────────────────────────────
+// One listing per company + title. Boards often post one job once per city ("Software Engineer, AI Data -
+// Aarhus, Denmark", "... - Ahmedabad, India"), so a place at the end of the title is ignored, and so are case,
+// punctuation and emoji. "Data Labeling Associate - Spanish" and "- Tamil" stay apart (a language isn't a place).
+const PLACE = /\b(remote|hybrid|on-?site|in-?office|anywhere|worldwide|global|emea|apac|apj|latam|americas|europe|asia|india|usa|uk|united states|united kingdom|united arab emirates|canada|mexico|brazil|argentina|colombia|chile|peru|uruguay|costa rica|germany|france|spain|italy|portugal|netherlands|belgium|luxembourg|denmark|sweden|norway|finland|iceland|poland|ireland|switzerland|austria|czechia|czech republic|slovakia|slovenia|croatia|serbia|bosnia|montenegro|albania|north macedonia|bulgaria|romania|moldova|hungary|greece|cyprus|malta|estonia|latvia|lithuania|ukraine|georgia|armenia|turkey|israel|uae|dubai|qatar|saudi arabia|egypt|morocco|nigeria|kenya|ghana|south africa|pakistan|bangladesh|sri lanka|nepal|singapore|malaysia|indonesia|philippines|vietnam|thailand|japan|korea|china|taiwan|hong kong|australia|new zealand|new york|san francisco|bay area|seattle|austin|boston|chicago|los angeles|denver|atlanta|london|paris|berlin|munich|amsterdam|dublin|madrid|barcelona|lisbon|warsaw|zurich|stockholm|toronto|vancouver|montreal|tokyo|seoul|sydney|melbourne|tel aviv|bangalore|bengaluru|hyderabad|mumbai|delhi|ncr|pune|chennai|gurgaon|gurugram|noida|kolkata|ahmedabad|kochi)\b/i;
+const isPlace = s => PLACE.test(s) || /(^|[^A-Za-z])U\.?S\.?([^A-Za-z]|$)/.test(s);
+// The last " - x", " | x", " – x" or "(x)" of a title (a hyphen inside a word, "Winston-Salem", isn't a break).
+const TAIL = /^(.+?)\s*(?:\s[-–—|•·]\s*|\s*[-–—|•·]\s|\()\s*((?:[^()\-–—|•·]|(?<=\S)-(?=\S))+?)\s*\)?\s*$/;
+const INDIA = /\b(india|bangalore|bengaluru|hyderabad|mumbai|delhi|ncr|pune|chennai|gurgaon|gurugram|noida|kolkata|ahmedabad|jaipur|kochi|chandigarh|indore|coimbatore)\b/i;
+
+export function baseTitle(title) {
+  let t = String(title || "").trim();
+  for (let i = 0; i < 2; i++) {  // "AI Engineer - Bangalore (Hybrid)": both places go
+    const m = t.match(TAIL);
+    if (!m || !isPlace(m[2])) break;
+    t = m[1].trim();
+  }
+  return t;
+}
+const words = s => String(s || "").toLowerCase().replace(/[^a-z0-9+#]+/g, " ").trim();
+export const listingKey = j => `${words(j.company)}|${words(baseTitle(j.title))}`;
+// The same form as backend/jobs.py norm_url, so tracker entries can be matched.
+export function normUrl(u) {
+  try { const x = new URL(String(u).trim()); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, "")}`; }
+  catch { return String(u || "").trim(); }
+}
+
+/** One job per listingKey. Kept from each group: the one in your tracker (tracked = normUrl set), else one in
+ *  India, else a remote one, else the newest. The kept job gets copies: N when there were N postings. */
+export function dedupeListings(jobs, tracked = new Set()) {
+  const rank = j => (tracked.has(normUrl(j.url)) ? 0 : INDIA.test(`${j.location || ""} ${j.title || ""}`) ? 1 : j.remote ? 2 : 3);
+  const groups = new Map();
+  for (const j of jobs) {
+    const k = listingKey(j), g = groups.get(k);
+    if (!g) { groups.set(k, { best: j, n: 1 }); continue; }
+    g.n++;
+    const a = rank(j), b = rank(g.best);
+    if (a < b || (a === b && (j.posted_at || "") > (g.best.posted_at || ""))) g.best = j;
+  }
+  return [...groups.values()].map(({ best, n }) => (n > 1 ? { ...best, copies: n } : best));
+}

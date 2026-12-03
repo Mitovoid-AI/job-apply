@@ -6,7 +6,7 @@
     "scan": "node scripts/scan.mjs",
     "discover": "node scripts/scan.mjs --discover",
     "registry": "node scripts/update-registry.mjs",
-    "test": "node scripts/test-match.mjs",
+    "test": "node scripts/test-match.mjs && node scripts/test-remote-boards.mjs",
     "verify": "node scripts/verify-pipeline.mjs",
     "liveness": "node scripts/check-liveness.mjs",
     "dedup": "node scripts/dedup-tracker.mjs"

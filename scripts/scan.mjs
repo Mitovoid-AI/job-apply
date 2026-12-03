@@ -13,7 +13,8 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { readConfig, makeMatcher } from "./lib/match.mjs";
+import { readConfig, makeMatcher, listingKey, dedupeListings, normUrl } from "./lib/match.mjs";
+import { scanRemoteBoards, BOARD_NAMES } from "./lib/remote-boards.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -209,6 +210,10 @@ for (const c of discovered?.companies || []) {
     list.push({ name: c.name, slug: c.slug, tier: "2", discovered: true });
 }
 const results = [], errors = [], retry = [];
+// Remote job boards (lib/remote-boards.mjs) take a few minutes (Himalayas is searched slowly), so they
+// run alongside the company boards. --board=remote scans only them.
+const remoteRun = !boardFilter || boardFilter === "remote"
+  ? scanRemoteBoards(roles, readJson(path.join(dataDir, "remote_boards.json"), null)) : null;
 
 if (!jsonMode) {
   console.log(`\n🔍 career-ops-india scanner`);
@@ -246,13 +251,28 @@ for (const { co, fetcher, normalizer, err: firstErr } of retry) {
 }
 if (retry.length && !jsonMode) console.log(`Retried ${retry.length} board(s): ${retry.length - errors.length} recovered`);
 
-// Dedup by title+company+location (without location, a same-title job abroad could hide the India one)
-const seen = new Set();
-const unique = results.filter(j => {
-  const key = `${j.title.toLowerCase().trim()}|${j.company.toLowerCase().trim()}|${(j.location || "").toLowerCase().trim()}`;
-  if (seen.has(key)) return false;
-  seen.add(key); return true;
-});
+// Remote jobs open to India, through the same role filter. A job the company's own board already
+// listed is skipped. Their descriptions go to data/remote_boards.json (backend/jd.py reads them there).
+if (remoteRun) {
+  const remote = await remoteRun;
+  const onBoards = new Set(results.map(listingKey));
+  const kept = remote.jobs.filter(matches).filter(j => !onBoards.has(listingKey(j)));
+  results.push(...kept);
+  for (const [b, s] of Object.entries(remote.boards))
+    if (s.error) errors.push({ company: `${BOARD_NAMES[b]} (remote job board)`, error: s.error });
+  fs.writeFileSync(path.join(dataDir, "remote_boards.json"), JSON.stringify({
+    fetched_at: new Date().toISOString(), boards: remote.boards, remotive_cache: remote.remotive_cache,
+    descriptions: Object.fromEntries(kept.map(j => [j.url, remote.descriptions[j.url] || ""])) }));
+  if (!jsonMode) console.log(`Remote job boards: ${kept.length} matching remote jobs open to India (open to India per board: ` +
+    Object.entries(remote.boards).map(([b, s]) => `${BOARD_NAMES[b]} ${s.error && !s.jobs ? "failed" : s.jobs}`).join(", ") + ")");
+}
+
+// One listing per company + title (lib/match.mjs dedupeListings): a job posted once per city counts once,
+// keeping the copy in your tracker, else the India one, else a remote one.
+const tracked = new Set(readJson(path.join(dataDir, "pipeline.json"), []).map(p => normUrl(p.url)));
+const unique = dedupeListings(results, tracked);
+if (!jsonMode && results.length > unique.length)
+  console.log(`Duplicate listings merged: ${results.length - unique.length} (${results.length} postings → ${unique.length} jobs)`);
 for (const j of unique) j.match = roleMatch(j);
 const coreCount = unique.filter(j => j.match === "core").length;
 

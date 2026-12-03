@@ -30,8 +30,16 @@ def _strip_html(s: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", s).strip()
 
 
+# Remote job boards (scripts/lib/remote-boards.mjs): the scan saves their descriptions.
+REMOTE_BOARDS = {"himalayas", "jobicy", "weworkremotely", "remoteok", "remotive"}
+
+
 def fetch_text(url: str, source: str) -> str | None:
-    """Plain-text JD from the board's public API (Greenhouse / Lever / Ashby)."""
+    """Plain-text JD from the board's public API (Greenhouse / Lever / Ashby), or the description a
+    remote job board gave at the last scan."""
+    if source in REMOTE_BOARDS:
+        text = ((store.read_json(settings.REMOTE_BOARDS, {}) or {}).get("descriptions") or {}).get(url)
+        return _strip_html(text) if text else None
     parts = [p for p in urlsplit(url).path.split("/") if p]
     try:
         with httpx.Client(timeout=_TIMEOUT, follow_redirects=True) as c:

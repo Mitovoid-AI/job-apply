@@ -35,6 +35,22 @@ const POSTED_LABEL: Record<string, string> = {
 }
 const POSTED_ORDER: Record<string, number> = { week: 0, month: 1, quarter: 2, older: 3, none: 4 }
 const MAX_RUN = 100 // jobs per automatic apply run (the backend's limit)
+// Remote job boards: their terms ask us to name them as the source (the job links to their page).
+const REMOTE_BOARD: Record<string, string> = {
+  himalayas: 'Himalayas', jobicy: 'Jobicy', weworkremotely: 'We Work Remotely', remoteok: 'Remote OK', remotive: 'Remotive',
+}
+// Remote filter. Remote-board jobs are open to India already (the scan keeps only those). A company-board
+// remote job counts as open to India when its location names India, APAC / Asia or worldwide, or names
+// no place at all ("Remote"); "Remote - United States" or "San Francisco" is another country.
+const OPEN_TO_INDIA = /\b(india|bangalore|bengaluru|hyderabad|mumbai|delhi|ncr|pune|chennai|gurgaon|gurugram|noida|kolkata|ahmedabad|apac|apj|asia|worldwide|world|anywhere|global|globally|international)\b/i
+function remoteKey(j: Job) {
+  if (!j.remote) return 'no'
+  if (REMOTE_BOARD[j.source]) return 'india'
+  const place = (j.location || '').replace(/\b(remote|fully|100%|first|work from home|wfh)\b/gi, '').replace(/[^a-z]/gi, '')
+  return !place || OPEN_TO_INDIA.test(j.location || '') ? 'india' : 'other'
+}
+const REMOTE_LABEL: Record<string, string> = { india: 'Remote, India or anywhere', other: 'Remote, other countries', no: 'Not remote' }
+const REMOTE_ORDER: Record<string, number> = { india: 0, other: 1, no: 2 }
 function matchKey(j: Job) {
   const s = j.match_score?.score
   return s == null ? 'none' : s >= 80 ? '80' : s >= 65 ? '65' : s >= 50 ? '50' : 'low'
@@ -72,6 +88,7 @@ export default function JobsPage() {
   const [companies, setCompanies] = useState<string[]>([])
   const [posted, setPosted] = useState<string[]>([])
   const [matches, setMatches] = useState<string[]>([])
+  const [remote, setRemote] = useState<string[]>([])
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [showAdjacent, setShowAdjacent] = useState(false)
   const [sorting, setSorting] = useState<SortingState>([{ id: 'match', desc: true }])
@@ -117,9 +134,10 @@ export default function JobsPage() {
       (!grades.length || grades.includes(gradeKey(j))) &&
       (!statuses.length || statuses.includes(statusKey(j))) &&
       (!companies.length || companies.includes(j.company)) &&
-      (!posted.length || posted.includes(postedKey(j))),
+      (!posted.length || posted.includes(postedKey(j))) &&
+      (!remote.length || remote.includes(remoteKey(j))),
     )
-  }, [jobs, showAdjacent, search, matches, fits, grades, statuses, companies, posted])
+  }, [jobs, showAdjacent, search, matches, fits, grades, statuses, companies, posted, remote])
   const adjacentCount = jobs.filter(j => j.match === 'adjacent').length
   useEffect(() => setLimit(200), [filtered, sorting])
 
@@ -156,6 +174,7 @@ export default function JobsPage() {
               {j.tier === '1' && ' · Tier 1'}
               {j.match === 'adjacent' && ' · adjacent role'}
               {j.source === 'linkedin' && ' · from a LinkedIn alert'}
+              {REMOTE_BOARD[j.source] && ` · remote, via ${REMOTE_BOARD[j.source]}`}
               {!j.in_scan && ' · not in latest scan'}
             </div>
           </div>
@@ -260,9 +279,10 @@ export default function JobsPage() {
     getSortedRowModel: getSortedRowModel(),
   })
 
-  const anyFilter = search || matches.length || fits.length || grades.length || statuses.length || companies.length || posted.length
+  const anyFilter = search || matches.length || fits.length || grades.length || statuses.length || companies.length || posted.length || remote.length
   const clear = () => {
     setSearch('')
+    setRemote([])
     setMatches([])
     setFits([])
     setGrades([])
@@ -288,6 +308,8 @@ export default function JobsPage() {
             options={facet(jobs, j => j.company, v => v)} />
           <FacetFilter title="Posted" selected={posted} onChange={setPosted}
             options={facet(jobs, postedKey, v => POSTED_LABEL[v] ?? v, v => POSTED_ORDER[v] ?? 9)} />
+          <FacetFilter title="Remote" selected={remote} onChange={setRemote}
+            options={facet(jobs, remoteKey, v => REMOTE_LABEL[v] ?? v, v => REMOTE_ORDER[v] ?? 9)} />
           {anyFilter ? (
             <Button variant="ghost" size="sm" onClick={clear}>
               Reset <X />
